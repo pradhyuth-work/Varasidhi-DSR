@@ -222,7 +222,7 @@
     dashboard: {
       anchor: null, find: () => document.querySelector('.dash-kpis'),
       build(s) {
-        const bal = (s.profiles || []).map((p) => ({ n: p.name, v: Number(p.current_balance) || 0 }));
+        const bal = (s.profiles || []).map((p) => ({ n: p.name, v: Number(p.live_balance ?? p.current_balance) || 0 }));
         const stk = (s.products || []).map((p) => ({ n: p.name, v: (Number(p.warehouse_stock) || 0) * (Number(p.unit_price) || 0) }));
         const b = topN(bal, 6), k = topN(stk, 6);
         if (!b.length && !k.length) return null;
@@ -235,7 +235,7 @@
     ladders: {
       anchor: null, find: () => document.querySelector('[data-enh="dashboard"]'),
       build(s) {
-        const bal = (s.profiles || []).map((p) => ({ n: p.name, v: Number(p.current_balance) || 0 })).sort((a, b) => b.v - a.v);
+        const bal = (s.profiles || []).map((p) => ({ n: p.name, v: Number(p.live_balance ?? p.current_balance) || 0 })).sort((a, b) => b.v - a.v);
         const stk = (s.products || []).map((p) => ({ n: p.name, v: (Number(p.warehouse_stock) || 0) * (Number(p.unit_price) || 0) })).sort((a, b) => b.v - a.v);
         if (bal.length < 6 || stk.length < 6) return null;
         const bu = bal.slice(0, 5), bl = bal.slice(-4), su = stk.slice(0, 5), sl = stk.slice(-4);

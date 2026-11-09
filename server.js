@@ -307,11 +307,29 @@ app.get("/api/profiles", async (_req, res) => {
     // `hidden` ships to every caller; the client decides where hidden buyers
     // should still appear (reports, history) and where they should not (the
     // day-to-day buyer picker).
+    // `live_balance` additionally accounts for a buyer's open (not yet
+    // settled) route: current_balance only moves at settlement, so a buyer
+    // mid-route would otherwise look stuck at their pre-route balance. Falls
+    // back to current_balance when there's no open route.
     const profiles = await database.all(
-      `SELECT id, name, current_balance, hidden,
-              created_by, created_at, updated_by, updated_at
-         FROM profiles ORDER BY id`,
+      `SELECT p.id, p.name, p.current_balance, p.hidden,
+              p.created_by, p.created_at, p.updated_by, p.updated_at,
+              COALESCE(s.prev_balance + s.total_sales - pay.total_payments, p.current_balance) AS live_balance
+         FROM profiles p
+         LEFT JOIN LATERAL (
+           SELECT id, prev_balance, total_sales
+             FROM dsr_sessions
+            WHERE buyer_id = p.id AND status = 'IN_PROGRESS'
+            ORDER BY id DESC
+            LIMIT 1
+         ) s ON true
+         LEFT JOIN LATERAL (
+           SELECT COALESCE(SUM(amount), 0) AS total_payments
+             FROM payments WHERE dsr_id = s.id
+         ) pay ON true
+        ORDER BY p.id`,
     );
+    for (const p of profiles) p.live_balance = roundMoney(p.live_balance);
     res.json({ profiles });
   } catch (error) {
     console.error("Failed to list profiles", error);

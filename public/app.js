@@ -732,7 +732,11 @@
 
     // ---- Balances ----
     const scope = state.profiles.filter((p) => dash.balHidden || !p.hidden);
-    const balAll = scope.map((p) => ({ id: p.id, name: p.name || '', hidden: !!p.hidden, bal: roundMoney(Number(p.current_balance) || 0) }));
+    // Dashboard overview uses live_balance (accounts for an open, not-yet-settled
+    // route) rather than current_balance, which only moves at settlement —
+    // unlike the Buyer Manager table below, which intentionally shows the
+    // settled ledger figure that "Correct" edits.
+    const balAll = scope.map((p) => ({ id: p.id, name: p.name || '', hidden: !!p.hidden, bal: roundMoney(Number(p.live_balance ?? p.current_balance) || 0) }));
     const owing = roundMoney(balAll.reduce((sum, r) => sum + (r.bal > 0 ? r.bal : 0), 0));
     const credit = roundMoney(balAll.reduce((sum, r) => sum + (r.bal < 0 ? -r.bal : 0), 0));
     const owingCount = balAll.filter((r) => r.bal > 0).length;
