@@ -7,6 +7,8 @@
   var latest = null;   // current month as reported by the server
   var current = null;  // month being shown
   var kind = null, view = 'perf', settleOpen = {}, salaryMonth = null;
+  var seFilter = '';   // team lead: name of the SE picked to view alone, '' = whole team
+  var teamData = null; // last performance payload, kept so the SE filter can re-render without a refetch
   var rupee = function (n) { return '\u20b9' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
 
   function api(path, opts) {
@@ -64,17 +66,27 @@
   function render(d) {
     current = d.month;
     kind = d.kind;
+    teamData = d;
     $('tp-switch').hidden = d.kind !== 'buyer';
     if (!latest) { latest = d.month; fillMonths(latest, d.month); }
     $('tp-month').value = d.month;
     $('tp-name').textContent = d.name || '';
     $('tp-kind').textContent = d.kind === 'team_lead' ? 'Team lead' : 'Buyer';
-    $('tp-total').textContent = fmt(d.total_units);
-    $('tp-prod-title').textContent = d.kind === 'team_lead' ? 'Team, by product' : 'By product';
-    $('tp-products').innerHTML = lines(d.products);
     var isTeam = d.kind === 'team_lead';
-    $('tp-buyers-card').hidden = !isTeam;
+    $('tp-se-controls').hidden = !isTeam;
     if (isTeam) {
+      if (seFilter && !d.buyers.some(function (b) { return b.name === seFilter; })) seFilter = '';
+      $('tp-se').innerHTML = '<option value="">All (team)</option>' + d.buyers.map(function (b) {
+        return '<option value="' + esc(b.name) + '">' + esc(b.name) + '</option>';
+      }).join('');
+      $('tp-se').value = seFilter;
+    }
+    var picked = isTeam && seFilter ? d.buyers.filter(function (b) { return b.name === seFilter; })[0] : null;
+    $('tp-total').textContent = fmt(picked ? picked.units : d.total_units);
+    $('tp-prod-title').textContent = picked ? (picked.name + ', by product') : (isTeam ? 'Team, by product' : 'By product');
+    $('tp-products').innerHTML = lines(picked ? picked.products : d.products);
+    $('tp-buyers-card').hidden = !isTeam || !!picked;
+    if (isTeam && !picked) {
       var mx = Math.max.apply(null, [1].concat(d.buyers.map(function (b) { return b.units; })));
       $('tp-buyers').innerHTML = d.buyers.length ? d.buyers.map(function (b, i) {
         var open = openBuyers[b.name];
@@ -109,7 +121,7 @@
     btn.disabled = true; lb.textContent = 'Signing in…';
     $('login-error').hidden = true;
     api('/api/team/login', { method: 'POST', body: { username: $('login-username').value.trim(), pin: $('login-password').value } })
-      .then(function () { latest = null; openBuyers = {}; settleOpen = {}; settleData = null; salaryMonth = null; view = 'perf'; $('tp-view-perf').hidden = false; $('tp-view-settle').hidden = true; $('tp-view-salary').hidden = true; return load(); })
+      .then(function () { latest = null; openBuyers = {}; seFilter = ''; settleOpen = {}; settleData = null; salaryMonth = null; view = 'perf'; $('tp-view-perf').hidden = false; $('tp-view-settle').hidden = true; $('tp-view-salary').hidden = true; return load(); })
       .catch(function (e) { showLogin(e.message); })
       .then(function () { btn.disabled = false; lb.textContent = 'Sign in'; });
   });
@@ -219,6 +231,7 @@
   $('ts-from').addEventListener('change', loadSettle);
   $('ts-to').addEventListener('change', loadSettle);
   $('tp-month').addEventListener('change', function () { load(this.value); });
+  $('tp-se').addEventListener('change', function () { seFilter = this.value; render(teamData); });
   $('tp-out').addEventListener('click', function () {
     api('/api/team/logout', { method: 'POST' }).catch(function () {}).then(function () { window.location.reload(); });
   });
