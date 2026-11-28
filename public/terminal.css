@@ -251,3 +251,17 @@ body::after { opacity: .3; }
 @media (prefers-reduced-motion: reduce) {
   .login-screen::before, .login-screen::after, .login-card { animation: none; }
 }
+
+/* Loading screen while route data loads: the logo fills with green. */
+.loading-state {
+  position: fixed; inset: 0; z-index: 55; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  text-align: center; color: #c9d8cd; background-color: #070b08;
+  background-image: radial-gradient(70% 40% at 100% 0%, rgba(70,201,149,.16), transparent 70%), linear-gradient(rgba(70,201,149,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(70,201,149,.05) 1px, transparent 1px);
+  background-size: auto, 36px 36px, 36px 36px;
+}
+.boot-logo { width: 220px; height: 220px; margin-bottom: -20px; background: #23312a; -webkit-mask: url(/brand-glyph.svg) center / contain no-repeat; mask: url(/brand-glyph.svg) center / contain no-repeat; }
+.boot-fill { height: 100%; background: linear-gradient(#6fe0b0, #2e9b74); animation: boot-fill 2.2s ease-in-out infinite; }
+.boot-name { font: 800 26px var(--display); text-transform: uppercase; }
+.boot-sub { margin-top: 8px; font: 400 11px var(--mono); color: #8fa396; }
+@keyframes boot-fill { 0% { clip-path: inset(100% 0 0 0); opacity: 1; } 65%, 85% { clip-path: inset(0); opacity: 1; } 100% { clip-path: inset(0); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .boot-fill { animation: none; } }
