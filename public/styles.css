@@ -412,6 +412,30 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 .report-apply-btn { align-self: flex-end; white-space: nowrap; }
 
+/* Single-calendar date range (range-picker.js) */
+.report-filter-field.rp-field { min-width: 235px; }
+.tp-dates .rp-field { flex: 1; }
+.rp-trigger { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 38px; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--surface-sunken); color: var(--ink); font-size: 13px; text-align: left; }
+.rp-trigger svg { width: 15px; height: 15px; flex: 0 0 auto; color: var(--ink-muted); }
+.rp-trigger b { font-weight: 400; white-space: nowrap; }
+.tp-dates .rp-trigger { min-height: 42px; font-family: var(--mono); }
+.rp-pop { position: fixed; z-index: 60; width: min(304px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: 12px; background: var(--paper-2); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow-lg); }
+.rp-pop button { border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+.rp-pop button:hover { background: var(--surface-sunken); }
+.rp-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.rp-head button { width: 32px; height: 34px; flex: 0 0 auto; padding: 0; font-size: 20px; }
+.rp-head select { min-width: 0; height: 34px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface-sunken); color: var(--ink); font-size: 13px; }
+.rp-head select[data-month] { flex: 1; }
+.rp-week, .rp-days { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+.rp-week span { padding: 4px 0; color: var(--ink-muted); font: 10px var(--mono); text-transform: uppercase; }
+.rp-days { row-gap: 2px; }
+.rp-days > * { height: 36px; }
+.rp-days button { padding: 0; font-size: 13px; }
+.rp-days button.today { font-weight: 700; text-decoration: underline; text-underline-offset: 4px; }
+.rp-days button.inside { border-radius: 0; background: color-mix(in srgb, var(--teal) 22%, transparent); }
+.rp-days button.end { background: var(--teal); color: var(--paper); font-weight: 700; }
+.rp-hint { margin: 8px 0 0; color: var(--ink-muted); font-size: 11px; text-align: center; }
+
 /* Summary strip */
 .report-summary-strip {
   display: flex;
