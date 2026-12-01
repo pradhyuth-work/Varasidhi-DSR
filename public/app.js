@@ -53,6 +53,7 @@
     emptyPackRates: undefined,
     emptyPacksReportData: null,
     emptyPacksReportLoading: false,
+    schemeMaster: true,
     emptyPackSchemeData: null,
     emptyPackSchemeLoading: false,
   };
@@ -259,6 +260,7 @@
         request('/api/profiles'),
       ]);
       state.products = Array.isArray(productsPayload?.products) ? productsPayload.products : [];
+      state.schemeMaster = productsPayload?.schemeMaster !== false;
       if (Array.isArray(profilesPayload?.profiles)) state.profiles = profilesPayload.profiles;
       state.dashUpdated = new Date().toISOString();
       state.purchases = Array.isArray(purchasesPayload?.purchases) ? purchasesPayload.purchases : [];
@@ -439,6 +441,54 @@
     adminMessage.timer = window.setTimeout(() => { target.textContent = ''; }, 4800);
   }
 
+  // ---- Product schemes (stored and shown only; billing uses the unit price)
+  function schemeCell(product) {
+    const has = product.scheme_price != null;
+    const on = has && Boolean(product.scheme_enabled);
+    const live = on && state.schemeMaster;
+    return `<div class="scheme-cell">
+      <span class="scheme-price${live ? '' : ' is-off'}">${has ? currency(product.scheme_price) : '—'}</span>
+      <label class="scheme-switch${on && !live ? ' is-paused' : ''}"><input type="checkbox" role="switch" class="scheme-toggle" data-product-id="${escapeHtml(product.id)}"${on ? ' checked' : ''}${has ? '' : ' disabled'} aria-label="Scheme for ${escapeHtml(product.name)}" /><span></span></label>
+    </div>`;
+  }
+
+  function renderSchemeMaster() {
+    if (!$('scheme-master')) return;
+    $('scheme-master').checked = state.schemeMaster;
+    const count = state.products.filter((p) => p.scheme_price != null && p.scheme_enabled).length;
+    const plural = count === 1 ? 'product' : 'products';
+    $('scheme-master-note').textContent = state.schemeMaster
+      ? `${count} ${plural} switched on. Billing still uses the unit price.`
+      : `Paused. ${count} ${plural} will come back on with this switch.`;
+  }
+
+  async function saveSchemeMaster(enabled) {
+    try {
+      const result = await request('/api/schemes/master', adminOptions({ method: 'PATCH', body: JSON.stringify({ enabled }) }));
+      state.schemeMaster = result.schemeMaster;
+      toast(enabled ? 'Schemes switched on.' : 'All schemes paused.');
+    } catch (error) { adminMessage(error.message, true); }
+    renderAdmin();
+  }
+
+  async function saveScheme(productId, change, message) {
+    try {
+      const product = await request(`/api/products/${encodeURIComponent(productId)}/scheme`, adminOptions({ method: 'PATCH', body: JSON.stringify(change) }));
+      state.products = state.products.map((item) => Number(item.id) === Number(product.id) ? product : item);
+      toast(message);
+    } catch (error) { adminMessage(error.message, true); }
+    renderAdmin(); // also puts a switch back if the save failed
+  }
+
+  function saveSchemePrice(productId) {
+    const input = document.querySelector(`.scheme-input[data-product-id="${CSS.escape(String(productId))}"]`);
+    // A half-typed number reads as blank; don't treat that as "remove".
+    if (input.validity.badInput) return adminMessage('Enter a valid scheme price.', true);
+    const raw = input.value.trim();
+    if (raw !== '' && !(Number(raw) > 0)) return adminMessage('Enter a positive scheme price, or leave it blank to remove it.', true);
+    saveScheme(productId, { schemePrice: raw === '' ? null : Number(raw) }, raw === '' ? 'Scheme removed.' : 'Scheme price saved.');
+  }
+
   function renderAdmin() {
     if (!$('products-body')) return;
     syncAdminNav();
@@ -449,10 +499,14 @@
           <td class="price">${currency(product.unit_price)}</td>
           <td><div class="inline-rate"><span>₹</span><input class="admin-number-input rate-input" data-product-id="${escapeHtml(product.id)}" type="number" min="0.01" step="0.01" value="${Number(product.unit_price).toFixed(2)}" aria-label="New rate for ${escapeHtml(product.name)}" /></div></td>
           <td><button class="button button-quiet compact-button rate-save" type="button" data-product-id="${escapeHtml(product.id)}">Save rate</button></td>
+          <td>${schemeCell(product)}</td>
+          <td><div class="inline-rate"><span>₹</span><input class="admin-number-input scheme-input" data-product-id="${escapeHtml(product.id)}" type="number" min="0.01" step="0.01" value="${product.scheme_price == null ? '' : Number(product.scheme_price).toFixed(2)}" placeholder="none" aria-label="Scheme price for ${escapeHtml(product.name)}" /></div></td>
+          <td><button class="button button-quiet compact-button scheme-save" type="button" data-product-id="${escapeHtml(product.id)}">Save scheme</button></td>
           <td><div class="inline-rate" style="gap:6px"><input class="admin-number-input pid-input" data-product-id="${escapeHtml(product.id)}" type="number" min="1" step="1" value="${escapeHtml(product.id)}" aria-label="Change ID for ${escapeHtml(product.name)}" style="width:64px" /><button class="button button-quiet compact-button pid-save" type="button" data-product-id="${escapeHtml(product.id)}">Save</button></div></td>
           <td><button class="delete-profile" type="button" data-delete-product="${escapeHtml(product.id)}">Delete</button></td>
         </tr>`).join('')
-      : '<tr><td colspan="7">No products in the master yet.</td></tr>';
+      : '<tr><td colspan="10">No products in the master yet.</td></tr>';
+    renderSchemeMaster();
     $('profiles-body').innerHTML = state.profiles.length
       ? state.profiles.map((profile) => `<tr${profile.hidden ? ' class="profile-row-hidden"' : ''}>
           <td><div class="product-cell"><span class="profile-mini">${escapeHtml(initials(profile.name))}</span><span>${escapeHtml(profile.name)}${profile.hidden ? '<span class="hidden-badge">HIDDEN</span>' : ''}</span></div></td>
@@ -4338,6 +4392,12 @@
     $('apply-eprep-filters').addEventListener('click', loadEmptyPacksReport);
     $('eprep-download-csv').addEventListener('click', downloadEmptyPacksReportCsv);
     $('eps-save-rates').addEventListener('click', saveEmptyPackScheme);
+    $('scheme-master').addEventListener('change', (event) => saveSchemeMaster(event.target.checked));
+    $('products-body').addEventListener('change', (event) => {
+      if (!event.target.matches('.scheme-toggle')) return;
+      const on = event.target.checked;
+      saveScheme(event.target.dataset.productId, { enabled: on }, on ? 'Scheme switched on.' : 'Scheme switched off.');
+    });
     $('eps-add-type-form').addEventListener('submit', addEmptyPackType);
     $('download-backup').addEventListener('click', downloadBackup);
     $('settle-download-csv').addEventListener('click', downloadSettlementCsv);
@@ -4404,6 +4464,8 @@
       if (voucherDeleteButton) removeVoucherRow(voucherDeleteButton.closest('.voucher-row'));
       const transferDeleteButton = event.target.closest('.transfer-row-delete');
       if (transferDeleteButton) removeTransferRow(transferDeleteButton.closest('.transfer-row'));
+      const schemeButton = event.target.closest('[data-product-id].scheme-save');
+      if (schemeButton) saveSchemePrice(schemeButton.dataset.productId);
       const rateButton = event.target.closest('[data-product-id].rate-save');
       if (rateButton) saveRate(rateButton.dataset.productId);
       const stockButton = event.target.closest('[data-stock-adjust]');

@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { database, withTransaction } from "./database.js";
 import { teamRouter, portalAdminRouter } from "./team-access.js";
+import { ensureSchemes } from "./schemes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, "public");
@@ -575,10 +576,88 @@ app.delete("/api/profiles/:id", async (req, res) => {
   }
 });
 
+const PRODUCT_COLUMNS =
+  "id, name, warehouse_stock, unit_price, scheme_price, scheme_enabled, created_by, created_at, updated_by, updated_at";
+
+// The scheme columns must exist before any product route reads them.
+app.use(["/api/products", "/api/schemes"], async (_req, res, next) => {
+  try {
+    await ensureSchemes(applyProductPriceUpdate);
+    next();
+  } catch (error) {
+    console.error("Failed to prepare product schemes", error);
+    fail(res, 500, "Unable to prepare the product master.");
+  }
+});
+
+const schemeMasterOn = async () => {
+  const row = await database.get("SELECT value FROM app_settings WHERE key = 'scheme_master'");
+  return row?.value !== "off"; // on until switched off
+};
+
+app.patch("/api/schemes/master", async (req, res) => {
+  if (!isAdmin(req)) return fail(res, 403, "Only Admin can change schemes.");
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== "boolean") return fail(res, 400, "Say whether schemes are on or off.");
+  try {
+    // Only this setting changes, so each product keeps its own switch.
+    await database.run(
+      `INSERT INTO app_settings (key, value) VALUES ('scheme_master', ?)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value RETURNING key`,
+      [enabled ? "on" : "off"],
+    );
+    res.json({ schemeMaster: enabled });
+  } catch (error) {
+    console.error("Failed to update the master scheme switch", error);
+    fail(res, 500, "Unable to update the master scheme switch.");
+  }
+});
+
+app.patch("/api/products/:id/scheme", async (req, res) => {
+  if (!isAdmin(req)) return fail(res, 403, "Only Admin can change schemes.");
+  const productId = positiveInteger(req.params.id);
+  const { enabled, schemePrice } = req.body || {};
+  const hasPrice = schemePrice !== undefined;
+  const price = schemePrice === null ? null : positiveAmount(schemePrice);
+  if (
+    productId === null || productId < 1 ||
+    (enabled !== undefined && typeof enabled !== "boolean") ||
+    (hasPrice && schemePrice !== null && price === null) ||
+    (enabled === undefined && !hasPrice)
+  ) {
+    return fail(res, 400, "A valid product and a positive scheme price or switch setting are required.");
+  }
+  try {
+    const outcome = await withTransaction(async (tx) => {
+      const current = await tx.get(
+        "SELECT scheme_price, scheme_enabled FROM products WHERE id = ? FOR UPDATE",
+        [productId],
+      );
+      if (!current) return { status: 404, error: "Product not found." };
+      const nextPrice = hasPrice ? price : current.scheme_price;
+      if (enabled === true && nextPrice === null) {
+        return { status: 400, error: "Set a scheme price before switching the scheme on." };
+      }
+      // Removing the price also switches the scheme off.
+      const nextEnabled = nextPrice === null ? false : enabled ?? current.scheme_enabled;
+      await tx.run(
+        "UPDATE products SET scheme_price = ?, scheme_enabled = ?, updated_by = ?, updated_at = now() WHERE id = ?",
+        [nextPrice, nextEnabled, actorLabel(req), productId],
+      );
+      return { product: await tx.get(`SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = ?`, [productId]) };
+    });
+    if (outcome.error) return fail(res, outcome.status, outcome.error);
+    res.json(outcome.product);
+  } catch (error) {
+    console.error("Failed to update product scheme", error);
+    fail(res, 500, "Unable to update the product scheme.");
+  }
+});
+
 app.get("/api/products", async (_req, res) => {
   try {
-    res.json({ products: await database.all(
-      "SELECT id, name, warehouse_stock, unit_price, created_by, created_at, updated_by, updated_at FROM products ORDER BY id",
+    res.json({ schemeMaster: await schemeMasterOn(), products: await database.all(
+      `SELECT ${PRODUCT_COLUMNS} FROM products ORDER BY id`,
     ) });
   } catch (error) {
     console.error("Failed to list products", error);
@@ -684,7 +763,7 @@ app.post("/api/products", async (req, res) => {
       return { newId, shifted };
     });
     const product = await database.get(
-      "SELECT id, name, warehouse_stock, unit_price, created_by, created_at, updated_by, updated_at FROM products WHERE id = ?",
+      `SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = ?`,
       [outcome.newId],
     );
     res.status(201).json({ ...product, shifted: outcome.shifted });
@@ -704,7 +783,7 @@ app.patch("/api/products/:id/product-id", async (req, res) => {
   }
   if (oldId === newId) return fail(res, 400, "New ID is the same as the current ID.");
   try {
-    const product = await database.get("SELECT id, name, warehouse_stock, unit_price, created_by, created_at, updated_by, updated_at FROM products WHERE id = ?", [oldId]);
+    const product = await database.get(`SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = ?`, [oldId]);
     if (!product) return fail(res, 404, "Product not found.");
     const conflict = await database.get("SELECT id FROM products WHERE id = ?", [newId]);
     if (conflict) return fail(res, 409, `Product ID ${newId} is already in use.`);
@@ -789,7 +868,7 @@ app.patch("/api/products/:id/rate", async (req, res) => {
       const changed = await applyProductPriceUpdate(tx, productId, unitPrice, actorLabel(req));
       if (!changed) return null;
       return tx.get(
-        "SELECT id, name, warehouse_stock, unit_price, created_by, created_at, updated_by, updated_at FROM products WHERE id = ?",
+        `SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = ?`,
         [productId],
       );
     });
@@ -840,7 +919,7 @@ app.post("/api/products/bulk-rate", async (req, res) => {
       return ids;
     });
     const products = await database.all(
-      "SELECT id, name, warehouse_stock, unit_price, created_by, created_at, updated_by, updated_at FROM products WHERE id = ANY(?::int[]) ORDER BY id",
+      `SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = ANY(?::int[]) ORDER BY id`,
       [updatedIds],
     );
     res.json({ updatedCount: updatedIds.length, products });
@@ -890,7 +969,7 @@ app.patch("/api/products/:id/stock", async (req, res) => {
     if (result.notFound) return fail(res, 404, "Product not found.");
     if (result.invalid) return fail(res, 400, result.invalid);
     res.json(await database.get(
-      "SELECT id, name, warehouse_stock, unit_price, created_by, created_at, updated_by, updated_at FROM products WHERE id = ?",
+      `SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = ?`,
       [productId],
     ));
   } catch (error) {
@@ -942,7 +1021,7 @@ app.post("/api/products/bulk-stock", async (req, res) => {
       return ids;
     });
     const products = await database.all(
-      "SELECT id, name, warehouse_stock, unit_price, created_by, created_at, updated_by, updated_at FROM products WHERE id = ANY(?::int[]) ORDER BY id",
+      `SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = ANY(?::int[]) ORDER BY id`,
       [updatedIds],
     );
     res.json({ updatedCount: updatedIds.length, products });

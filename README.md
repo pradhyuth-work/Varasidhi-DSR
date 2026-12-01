@@ -143,6 +143,14 @@ adjusts `profiles.current_balance` via `PATCH /api/profiles/:id/balance`.
   so a mid-route correction would be silently overwritten at settle. Settle
   first, then correct.
 
+## Product schemes
+
+Admin → **Rate & product master** holds a scheme price and a switch per product,
+plus an **All schemes** master switch. The master only pauses: each product keeps
+its own setting. Schemes are stored and shown only; billing still uses the unit
+price. `schemes.js` creates the columns on first use and, once only, loads the
+initial unit and scheme prices.
+
 ## Empty packets collection
 
 The **Empty packets** payment method is product-wise (packets × rate) instead
