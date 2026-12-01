@@ -1020,10 +1020,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* ---- Form hints ----------------------------------------------------------- */
 .field-hint { display: block; margin-top: 6px; color: var(--ink-muted); font-size: 11px; line-height: 1.35; }
 
+/* Tables led by a serial-number column: the next column keeps the left alignment it had as the first. */
+.route-table.sl-table th:first-child, .route-table.sl-table td:first-child { width: 1%; color: var(--ink-muted); }
+.route-table.sl-table th:nth-child(2), .route-table.sl-table td:nth-child(2) { text-align: left; }
+
 /* ---- Multi-product inwarding ---------------------------------------------- */
 .form-field-label { display: block; color: var(--ink); font-size: 12px; font-weight: 600; margin: 14px 0 8px; }
-.purchase-lines { display: grid; gap: 8px; }
-.purchase-line { display: grid; grid-template-columns: 1fr 92px 28px; gap: 8px; align-items: center; }
+.purchase-lines { display: grid; gap: 8px; counter-reset: purchase-line; }
+.purchase-line { display: grid; grid-template-columns: 22px 1fr 92px 28px; gap: 8px; align-items: center; counter-increment: purchase-line; }
+/* Serial number: counted by CSS, so it renumbers itself when a line is removed. */
+.purchase-line::before { content: counter(purchase-line) "."; color: var(--ink-muted); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
 .purchase-line select, .purchase-line input.combobox-input { width: 100%; min-width: 0; border: 1px solid #ccd7cf; border-radius: 5px; background: #fff; color: var(--teal-deep); padding: 8px 7px; font-size: 12px; }
 .purchase-line select:focus, .purchase-line input.combobox-input:focus { border-color: var(--teal); outline: none; box-shadow: 0 0 0 3px rgba(31,103,100,.11); }
 .purchase-line .combobox-wrap { min-width: 0; }
@@ -1032,7 +1038,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .purchase-add-line { margin-top: 10px; }
 .purchase-add-line:disabled { opacity: .45; cursor: not-allowed; }
 @media (max-width: 720px) {
-  .purchase-line { grid-template-columns: 1fr 74px 26px; gap: 6px; }
+  .purchase-line { grid-template-columns: 22px 1fr 74px 26px; gap: 6px; }
+  .purchase-line .purchase-line-remove { grid-column: 4; }
 }
 
 /* Load-in history: click-to-expand row under "Previously loaded" showing the

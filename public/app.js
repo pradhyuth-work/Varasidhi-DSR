@@ -527,7 +527,8 @@
     const purchaseStart = state.purchasesPage * PURCHASE_PAGE_SIZE;
     const purchasePage = state.purchases.slice(purchaseStart, purchaseStart + PURCHASE_PAGE_SIZE);
     $('purchases-body').innerHTML = purchasePage.length
-      ? purchasePage.map((purchase) => `<tr>
+      ? purchasePage.map((purchase, index) => `<tr>
+          <td class="stock-quiet">${purchaseStart + index + 1}</td>
           <td class="stock-quiet">${dateLabel(purchase.created_at)}</td>
           <td><div class="product-cell"><span>${escapeHtml(purchase.product_name)}</span></div></td>
           <td class="route-stock">+${integer(purchase.qty_added)}</td>
@@ -535,7 +536,7 @@
           <td class="price">${integer(purchase.warehouse_stock)}</td>
           <td><button class="delete-profile" type="button" data-delete-purchase="${escapeHtml(purchase.id)}">Delete</button></td>
         </tr>`).join('')
-      : '<tr><td colspan="6">No purchases recorded yet.</td></tr>';
+      : '<tr><td colspan="7">No purchases recorded yet.</td></tr>';
     $('purchases-pagination').innerHTML = purchasesTotalPages > 1
       ? `<div class="pagination-controls">
            <button class="page-btn" data-page-target="purchases" data-page-dir="-1" ${state.purchasesPage === 0 ? 'disabled' : ''}>← Prev</button>
@@ -2895,8 +2896,8 @@
     $('csv-preview-summary').textContent = `${parsed.lines.length} product line(s), ${integer(totalUnits)} unit(s) total`
       + (priceChanges ? `, ${integer(priceChanges)} price change(s)` : '')
       + (parsed.supplierRef ? ` · ${parsed.supplierRef}` : '') + '.';
-    $('csv-preview-body').innerHTML = parsed.lines.map((line) =>
-      `<tr><td>${escapeHtml(line.productName)}</td><td>${integer(line.qtyAdded)}</td><td>${line.unitPrice !== null ? currency(line.unitPrice) : '—'}</td></tr>`,
+    $('csv-preview-body').innerHTML = parsed.lines.map((line, index) =>
+      `<tr><td>${index + 1}</td><td>${escapeHtml(line.productName)}</td><td>${integer(line.qtyAdded)}</td><td>${line.unitPrice !== null ? currency(line.unitPrice) : '—'}</td></tr>`,
     ).join('');
     const warnBox = $('csv-preview-warnings');
     warnBox.innerHTML = parsed.warnings.length
