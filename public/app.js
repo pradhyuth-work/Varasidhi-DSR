@@ -845,7 +845,7 @@
         // Compute day total for entries on this date within the full dataset
         const dayTotal = days.find((d) => d.date === p.date)?.day_total ?? 0;
         dateRow = `<tr class="pr-day-header">
-          <td colspan="4" class="pr-day-label">${dateLabel(p.date)}</td>
+          <td colspan="5" class="pr-day-label">${dateLabel(p.date)}</td>
           <td class="price pr-day-total">${currency(dayTotal)}</td>
         </tr>`;
         lastDate = p.date;
@@ -855,10 +855,11 @@
         <td><div class="product-cell"><span class="profile-mini">${escapeHtml(p.buyer_name.slice(0,2).toUpperCase())}</span><span>${escapeHtml(p.buyer_name)}</span></div></td>
         <td class="stock-quiet">${escapeHtml(p.method)}</td>
         <td class="stock-quiet">${escapeHtml(p.label_info || '—')}</td>
+        <td class="stock-quiet">${escapeHtml(p.created_by || '—')}</td>
         <td class="price">${currency(p.amount)}</td>
       </tr>`;
       return dateRow + payRow;
-    }).join('') : '<tr><td colspan="5">No payments in this period.</td></tr>';
+    }).join('') : '<tr><td colspan="6">No payments in this period.</td></tr>';
     $('pr-days-body').innerHTML = rowsHtml;
 
     $('pr-days-pagination').innerHTML = prTotalPages > 1
