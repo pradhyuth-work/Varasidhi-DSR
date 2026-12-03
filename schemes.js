@@ -34,6 +34,18 @@ CREATE TABLE IF NOT EXISTS app_settings (
 ALTER TABLE app_settings ENABLE ROW LEVEL SECURITY;
 `;
 
+// Dec-26 trade offer: new scheme price (effective PTR) per product, applied once.
+const SEED_KEY_V2 = "scheme_seed_v2_dec26";
+export const SEED_V2 = [
+  ["Advance 20s", 436],
+  ["Red 20s", 424],
+  ["Blue Advance 20s", 330],
+  ["Red Advance 20s", 330],
+  ["Advance 10s", 218],
+  ["Red 10s", 212],
+  ["Compact 10s", 109.4],
+];
+
 const nameKey = (name) => String(name).toLowerCase().replace(/[^a-z0-9]/g, "");
 
 // Runs on first use, so deploying needs no manual schema step. The price seed
@@ -44,7 +56,23 @@ export function ensureSchemes(applyPrice) {
     readyPromise = withTransaction(async (tx) => {
       await tx.get("SELECT pg_advisory_xact_lock(727002)");
       const { found } = await tx.get("SELECT to_regclass('app_settings') IS NOT NULL AS found");
-      if (found && await tx.get("SELECT value FROM app_settings WHERE key = ?", [SEED_KEY])) return;
+      const v1Done = found && await tx.get("SELECT value FROM app_settings WHERE key = ?", [SEED_KEY]);
+      if (v1Done) {
+        // Later seeds only touch scheme prices, once each; edits made in the app after that stick.
+        if (await tx.get("SELECT value FROM app_settings WHERE key = ?", [SEED_KEY_V2])) return;
+        const current = await tx.all("SELECT id, name FROM products");
+        const lookup = new Map(current.map((p) => [nameKey(p.name), p]));
+        for (const [name, schemePrice] of SEED_V2) {
+          const product = lookup.get(nameKey(name));
+          if (!product) {
+            console.warn(`Scheme seed v2: no product named "${name}"`);
+            continue;
+          }
+          await tx.run("UPDATE products SET scheme_price = ? WHERE id = ?", [schemePrice, product.id]);
+        }
+        await tx.run("INSERT INTO app_settings (key, value) VALUES (?, ?) RETURNING key", [SEED_KEY_V2, "done"]);
+        return;
+      }
       // No parameters, so pg accepts several statements in one call.
       await tx.all(SCHEME_DDL);
       const products = await tx.all("SELECT id, name, unit_price FROM products");
@@ -60,8 +88,13 @@ export function ensureSchemes(applyPrice) {
         }
         await tx.run("UPDATE products SET scheme_price = ? WHERE id = ?", [schemePrice, product.id]);
       }
+      for (const [name, schemePrice] of SEED_V2) {
+        const product = byName.get(nameKey(name));
+        if (product) await tx.run("UPDATE products SET scheme_price = ? WHERE id = ?", [schemePrice, product.id]);
+      }
       // RETURNING key: this table has no id column for run() to ask for.
       await tx.run("INSERT INTO app_settings (key, value) VALUES (?, ?) RETURNING key", [SEED_KEY, "done"]);
+      await tx.run("INSERT INTO app_settings (key, value) VALUES (?, ?) RETURNING key", [SEED_KEY_V2, "done"]);
     }).catch((error) => {
       readyPromise = null; // try again on the next request
       throw error;
