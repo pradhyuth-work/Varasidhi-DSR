@@ -96,12 +96,12 @@
   const dateLabel = (value) => {
     if (!value) return '—';
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
   };
   const timeLabel = (value) => {
     if (!value) return '—';
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
   };
   const initials = (name) => String(name || '—').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || '—';
   // "Saved by X · date" / "Last edited by X · date" for the audit-trail line.
@@ -374,7 +374,7 @@
     $('buyer-select').innerHTML = pickable.length
       ? pickable.map((item) => `<option value="${escapeHtml(item.id)}" ${Number(item.id) === Number(state.selectedBuyerId) ? 'selected' : ''}>${escapeHtml(item.name)}${item.hidden ? ' (hidden)' : ''}</option>`).join('')
       : '<option>No buyer profiles found</option>';
-    $('today-date').textContent = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
+    $('today-date').textContent = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).toUpperCase();
     $('profile-title').textContent = profile?.name || 'Select a buyer';
     $('profile-initials').textContent = initials(profile?.name);
     $('profile-meta').textContent = profile ? `Buyer ID ${profile.id} · ${dateLabel(state.session?.date || new Date().toISOString())}` : 'Choose a buyer profile to hydrate today’s session.';
