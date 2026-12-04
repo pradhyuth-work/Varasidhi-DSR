@@ -441,7 +441,7 @@
     adminMessage.timer = window.setTimeout(() => { target.textContent = ''; }, 4800);
   }
 
-  // ---- Product schemes (stored and shown only; billing uses the unit price)
+  // ---- Product schemes (a live scheme's price is what dispatch and billing use)
   function schemeCell(product) {
     const has = product.scheme_price != null;
     const on = has && Boolean(product.scheme_enabled);
@@ -458,7 +458,7 @@
     const count = state.products.filter((p) => p.scheme_price != null && p.scheme_enabled).length;
     const plural = count === 1 ? 'product' : 'products';
     $('scheme-master-note').textContent = state.schemeMaster
-      ? `${count} ${plural} switched on. Billing still uses the unit price.`
+      ? `${count} ${plural} switched on. Dispatch and billing use the scheme price.`
       : `Paused. ${count} ${plural} will come back on with this switch.`;
   }
 

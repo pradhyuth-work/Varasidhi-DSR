@@ -1,5 +1,6 @@
 // Product schemes: a scheme price and an on/off switch per product, plus one
-// master switch. These are stored and shown only; billing still uses unit_price.
+// master switch. While a product's scheme and the master are both on, DSR
+// lines are billed at the scheme price (see billedPrice in server.js).
 import { withTransaction } from "./database.js";
 
 const SEED_KEY = "scheme_seed_v1";

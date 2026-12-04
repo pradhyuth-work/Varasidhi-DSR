@@ -191,9 +191,8 @@ async function getOrCreateActiveSession(buyerId, actor = null) {
        VALUES (?, ?, ?, 0, 0, ?, 'IN_PROGRESS', ?)`,
       [buyerId, today(), profile.current_balance, profile.current_balance, actor],
     );
-    const products = await database.all(
-      "SELECT id, unit_price FROM products ORDER BY id",
-    );
+    await ensureSchemes(applyProductPriceUpdate);
+    const products = await billedPrices(database);
     // Find the most recently SETTLED session for this buyer so we can carry
     // its closing stocks forward as the opening stocks for this new session.
     const lastSettled = await database.get(
@@ -359,8 +358,9 @@ app.post("/api/profiles/bulk", async (req, res) => {
 
   try {
     const actor = actorLabel(req);
+    await ensureSchemes(applyProductPriceUpdate);
     const createdProfiles = await withTransaction(async (tx) => {
-      const products = await tx.all("SELECT id, unit_price FROM products ORDER BY id");
+      const products = await billedPrices(tx);
       const productIds = new Set(products.map((p) => p.id));
       const results = [];
       for (const entry of parsed) {
@@ -590,22 +590,80 @@ app.use(["/api/products", "/api/schemes"], async (_req, res, next) => {
   }
 });
 
-const schemeMasterOn = async () => {
-  const row = await database.get("SELECT value FROM app_settings WHERE key = 'scheme_master'");
+const schemeMasterOn = async (db = database) => {
+  const row = await db.get("SELECT value FROM app_settings WHERE key = 'scheme_master'");
   return row?.value !== "off"; // on until switched off
 };
+
+// The price a DSR line is billed at: the scheme price while this product's
+// scheme and the master switch are both on, otherwise the normal unit price.
+const billedPrice = (product, master) =>
+  master && product.scheme_enabled && product.scheme_price != null
+    ? Number(product.scheme_price)
+    : Number(product.unit_price);
+
+// Every product with unit_price replaced by the price it is billed at today.
+async function billedPrices(db) {
+  const master = await schemeMasterOn(db);
+  const rows = await db.all(
+    "SELECT id, unit_price, scheme_price, scheme_enabled FROM products ORDER BY id",
+  );
+  return rows.map((row) => ({ id: row.id, unit_price: billedPrice(row, master) }));
+}
+
+// Moves the open (IN_PROGRESS) route lines of one product to the price it is
+// billed at now, and refreshes those sessions' totals. Settled sessions are
+// never touched, same as a rate change.
+async function repriceOpenItems(tx, productId, price, actor) {
+  const openItems = await tx.all(
+    `SELECT di.id, di.dsr_id, di.qty_sold
+       FROM dsr_items di
+       JOIN dsr_sessions s ON s.id = di.dsr_id
+      WHERE di.product_id = ? AND s.status = 'IN_PROGRESS' AND di.unit_price <> ?`,
+    [productId, price],
+  );
+  const affectedSessionIds = new Set();
+  for (const item of openItems) {
+    const lineTotal = roundMoney((item.qty_sold || 0) * price);
+    await tx.run(
+      "UPDATE dsr_items SET unit_price = ?, line_total = ?, updated_by = ?, updated_at = now() WHERE id = ?",
+      [price, lineTotal, actor, item.id],
+    );
+    affectedSessionIds.add(item.dsr_id);
+  }
+  for (const dsrId of affectedSessionIds) {
+    const totals = await tx.get(
+      "SELECT COALESCE(SUM(line_total), 0) AS total_sales FROM dsr_items WHERE dsr_id = ?",
+      [dsrId],
+    );
+    await tx.run(
+      "UPDATE dsr_sessions SET total_sales = ?, updated_by = ?, updated_at = now() WHERE id = ?",
+      [roundMoney(totals.total_sales), actor, dsrId],
+    );
+  }
+}
 
 app.patch("/api/schemes/master", async (req, res) => {
   if (!isAdmin(req)) return fail(res, 403, "Only Admin can change schemes.");
   const enabled = req.body?.enabled;
   if (typeof enabled !== "boolean") return fail(res, 400, "Say whether schemes are on or off.");
   try {
-    // Only this setting changes, so each product keeps its own switch.
-    await database.run(
-      `INSERT INTO app_settings (key, value) VALUES ('scheme_master', ?)
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value RETURNING key`,
-      [enabled ? "on" : "off"],
-    );
+    // Only this setting changes, so each product keeps its own switch; open
+    // route lines move to the price now in force.
+    const actor = actorLabel(req);
+    await withTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO app_settings (key, value) VALUES ('scheme_master', ?)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value RETURNING key`,
+        [enabled ? "on" : "off"],
+      );
+      const withSchemes = await tx.all(
+        "SELECT id, unit_price, scheme_price, scheme_enabled FROM products WHERE scheme_price IS NOT NULL ORDER BY id",
+      );
+      for (const product of withSchemes) {
+        await repriceOpenItems(tx, product.id, billedPrice(product, enabled), actor);
+      }
+    });
     res.json({ schemeMaster: enabled });
   } catch (error) {
     console.error("Failed to update the master scheme switch", error);
@@ -644,6 +702,11 @@ app.patch("/api/products/:id/scheme", async (req, res) => {
         "UPDATE products SET scheme_price = ?, scheme_enabled = ?, updated_by = ?, updated_at = now() WHERE id = ?",
         [nextPrice, nextEnabled, actorLabel(req), productId],
       );
+      const fresh = await tx.get(
+        "SELECT unit_price, scheme_price, scheme_enabled FROM products WHERE id = ?",
+        [productId],
+      );
+      await repriceOpenItems(tx, productId, billedPrice(fresh, await schemeMasterOn(tx)), actorLabel(req));
       return { product: await tx.get(`SELECT ${PRODUCT_COLUMNS} FROM products WHERE id = ?`, [productId]) };
     });
     if (outcome.error) return fail(res, outcome.status, outcome.error);
@@ -827,32 +890,13 @@ async function applyProductPriceUpdate(tx, productId, unitPrice, actor) {
   );
   if (!result.changes) return false;
 
-  const openItems = await tx.all(
-    `SELECT di.id, di.dsr_id, di.qty_sold
-       FROM dsr_items di
-       JOIN dsr_sessions s ON s.id = di.dsr_id
-      WHERE di.product_id = ? AND s.status = 'IN_PROGRESS'`,
+  // Open route lines follow the price now in force, which is the scheme price
+  // while that scheme is on, so a rate change never overrides a live scheme.
+  const product = await tx.get(
+    "SELECT unit_price, scheme_price, scheme_enabled FROM products WHERE id = ?",
     [productId],
   );
-  const affectedSessionIds = new Set();
-  for (const item of openItems) {
-    const lineTotal = roundMoney((item.qty_sold || 0) * unitPrice);
-    await tx.run(
-      "UPDATE dsr_items SET unit_price = ?, line_total = ?, updated_by = ?, updated_at = now() WHERE id = ?",
-      [unitPrice, lineTotal, actor, item.id],
-    );
-    affectedSessionIds.add(item.dsr_id);
-  }
-  for (const dsrId of affectedSessionIds) {
-    const totals = await tx.get(
-      "SELECT COALESCE(SUM(line_total), 0) AS total_sales FROM dsr_items WHERE dsr_id = ?",
-      [dsrId],
-    );
-    await tx.run(
-      "UPDATE dsr_sessions SET total_sales = ?, updated_by = ?, updated_at = now() WHERE id = ?",
-      [roundMoney(totals.total_sales), actor, dsrId],
-    );
-  }
+  await repriceOpenItems(tx, productId, billedPrice(product, await schemeMasterOn(tx)), actor);
   return true;
 }
 
