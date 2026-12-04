@@ -130,7 +130,32 @@ function clearSessionCookie(res) {
   res.setHeader("Set-Cookie", attrs.join("; "));
 }
 
+// Brings an open route's line prices in line with the schemes in force, so a
+// route started before a scheme was switched on still bills at the right price.
+async function syncOpenSessionPrices(sessionId) {
+  const open = await database.get(
+    "SELECT id FROM dsr_sessions WHERE id = ? AND status = 'IN_PROGRESS'",
+    [sessionId],
+  );
+  if (!open) return;
+  await ensureSchemes(applyProductPriceUpdate);
+  const wanted = await billedPrices(database);
+  const items = await database.all(
+    "SELECT product_id, unit_price FROM dsr_items WHERE dsr_id = ?",
+    [sessionId],
+  );
+  const current = new Map(items.map((item) => [item.product_id, Number(item.unit_price)]));
+  const stale = wanted.filter((p) => current.has(p.id) && current.get(p.id) !== p.unit_price);
+  if (!stale.length) return;
+  await withTransaction(async (tx) => {
+    for (const product of stale) {
+      await repriceOpenItems(tx, product.id, product.unit_price, "System");
+    }
+  });
+}
+
 async function getSessionPayload(sessionId) {
+  await syncOpenSessionPrices(sessionId);
   const session = await database.get(
     `SELECT id, buyer_id, date, prev_balance, total_sales, total_payments,
             updated_balance, status,
@@ -179,6 +204,7 @@ async function getOrCreateActiveSession(buyerId, actor = null) {
       ORDER BY id DESC LIMIT 1`,
     [buyerId],
   );
+  if (session) await syncOpenSessionPrices(session.id);
   if (!session) {
     const profile = await database.get(
       "SELECT id, current_balance FROM profiles WHERE id = ?",
