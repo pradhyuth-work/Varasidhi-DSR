@@ -2682,7 +2682,7 @@ app.get("/api/reports/payments", async (req, res) => {
         WHERE (p.paid_at AT TIME ZONE 'Asia/Kolkata')::date >= ?::date
           AND (p.paid_at AT TIME ZONE 'Asia/Kolkata')::date <= ?::date
           AND (?::int IS NULL OR s.buyer_id = ?)
-        ORDER BY (p.paid_at AT TIME ZONE 'Asia/Kolkata')::date DESC, p.paid_at ASC`,
+        ORDER BY (p.paid_at AT TIME ZONE 'Asia/Kolkata')::date DESC, p.paid_at DESC`,
       [from, to, profileId, profileId],
     );
 
