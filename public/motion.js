@@ -64,12 +64,6 @@ function startMotion(cfg) {
     el.querySelectorAll("button, a").forEach((item, i) => play(item, [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }], 200, { delay: Math.min(i, 8) * 25, fill: "backwards" }));
   };
   const expand = (el) => play(el, [{ clipPath: "inset(0 0 100% 0)", opacity: 0.4 }, { clipPath: "inset(0 0 0 0)", opacity: 1 }], 240);
-  const loading = /* @__PURE__ */ new WeakSet();
-  const shimmer = (el) => {
-    if (loading.has(el) || !/^\s*(Loading|Reading)[^]*…\s*$/.test(el.textContent || "") || (el.textContent || "").length > 90) return;
-    loading.add(el);
-    play(el, [{ opacity: 1 }, { opacity: 0.45 }, { opacity: 1 }], 1200, { iterations: Infinity, easing: "ease-in-out" });
-  };
   const toast = (el) => {
     if (!cfg.toast) return;
     play(el, [{ opacity: 0, transform: "translateY(100%)" }, { opacity: 1, transform: "none" }], 260);
@@ -88,9 +82,6 @@ function startMotion(cfg) {
     each(el, cfg.menus, menu);
     each(el, cfg.expands, expand);
     if (cfg.toast) each(el, cfg.toast.selector, toast);
-    each(el, "p, td, span, div, h3", (n) => {
-      if (n.childElementCount <= 1) shimmer(n);
-    });
   };
   const observer = new MutationObserver((records) => {
     const swapped = /* @__PURE__ */ new Set();
