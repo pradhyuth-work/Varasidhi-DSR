@@ -1447,13 +1447,43 @@ app.post("/api/dsr/load-in/correct", async (req, res) => {
 // shapes and the design notes above empty_pack_types there.
 // ---------------------------------------------------------------------------
 
+// The on/off switch column. Added on first use, so deploying needs no manual
+// schema step. Looked up first: ALTER TABLE locks the table even as a no-op.
+let emptyPackSwitchReady = null;
+function ensureEmptyPackSwitch() {
+  emptyPackSwitchReady ||= (async () => {
+    const found = await database.get(
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'empty_pack_types' AND column_name = 'enabled'`,
+    );
+    if (!found) {
+      await database.exec("ALTER TABLE empty_pack_types ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true");
+    }
+  })().catch((error) => {
+    emptyPackSwitchReady = null; // try again on the next request
+    throw error;
+  });
+  return emptyPackSwitchReady;
+}
+
+app.use("/api/empty-packs", async (_req, res, next) => {
+  try {
+    await ensureEmptyPackSwitch();
+    next();
+  } catch (error) {
+    console.error("Failed to prepare empty pack switches", error);
+    fail(res, 500, "Unable to load the empty pack scheme.");
+  }
+});
+
 // For each type, the latest rate row with valid_from <= asOfDate (if any).
 // A type with no rate row yet on or before that date is omitted entirely; a
 // type whose latest rate is 0 is included (callers filter that out when it
 // means "stopped accepting", but the Admin scheme view wants to see it).
 async function emptyPackRatesAsOf(asOfDate) {
+  await ensureEmptyPackSwitch();
   return database.all(
-    `SELECT t.id, t.name, t.grp, t.sort_order, r.rate, r.valid_from
+    `SELECT t.id, t.name, t.grp, t.sort_order, t.enabled, r.rate, r.valid_from
        FROM empty_pack_types t
        JOIN LATERAL (
          SELECT rate, valid_from FROM empty_pack_rates
@@ -1467,7 +1497,7 @@ async function emptyPackRatesAsOf(asOfDate) {
 
 async function buildEmptyPackSchemePayload() {
   const types = await database.all(
-    "SELECT id, name, grp, sort_order FROM empty_pack_types ORDER BY sort_order, name, id",
+    "SELECT id, name, grp, sort_order, enabled FROM empty_pack_types ORDER BY sort_order, name, id",
   );
   const rateRows = await database.all(
     "SELECT type_id, rate, valid_from FROM empty_pack_rates ORDER BY type_id, valid_from",
@@ -1484,6 +1514,7 @@ async function buildEmptyPackSchemePayload() {
       id: t.id,
       name: t.name,
       grp: t.grp,
+      enabled: t.enabled,
       currentRate: currentByType.has(Number(t.id)) ? currentByType.get(Number(t.id)) : null,
       history: historyByType.get(t.id) || [],
     })),
@@ -1630,7 +1661,7 @@ app.get("/api/empty-packs/rates", async (_req, res) => {
     const rows = await emptyPackRatesAsOf(today());
     res.json({
       types: rows
-        .filter((r) => Number(r.rate) > 0)
+        .filter((r) => r.enabled && Number(r.rate) > 0)
         .map((r) => ({ id: r.id, name: r.name, grp: r.grp, rate: Number(r.rate) })),
     });
   } catch (error) {
@@ -1716,16 +1747,32 @@ app.post("/api/empty-packs/types", async (req, res) => {
   }
 });
 
+// Switch a packet type on or off. Off only hides it from new collections; its
+// rates, scheduled rates and past records are untouched.
+app.patch("/api/empty-packs/types/:id", async (req, res) => {
+  if (!isAdmin(req)) return fail(res, 403, "Only Admin can switch a packet type.");
+  const typeId = positiveInteger(req.params.id);
+  if (typeId === null || typeId < 1) return fail(res, 400, "Invalid product type id.");
+  if (typeof req.body?.enabled !== "boolean") return fail(res, 400, "Choose on or off.");
+  try {
+    const updated = await database.run("UPDATE empty_pack_types SET enabled = ? WHERE id = ?", [req.body.enabled, typeId]);
+    if (!updated.changes) return fail(res, 404, "Product type not found.");
+    res.json(await buildEmptyPackSchemePayload());
+  } catch (error) {
+    console.error("Failed to switch empty pack type", error);
+    fail(res, 500, "Unable to switch the product type.");
+  }
+});
+
 // A packet type with collection history is never removed: deleting it only
-// stops it (rate 0 from today), so every packet line and rate already recorded
-// stays. There is deliberately no force option. A type nobody has ever
-// collected has no records to protect and is removed outright.
+// switches it off, so every packet line and rate already recorded stays. There
+// is deliberately no force option. A type nobody has ever collected has no
+// records to protect and is removed outright.
 app.delete("/api/empty-packs/types/:id", async (req, res) => {
   if (!isAdmin(req)) return fail(res, 403, "Only Admin can delete a packet type.");
   const typeId = positiveInteger(req.params.id);
   if (typeId === null || typeId < 1) return fail(res, 400, "Invalid product type id.");
   try {
-    const actor = actorLabel(req);
     const outcome = await withTransaction(async (tx) => {
       // Row lock: a payment being saved for this type waits for this to finish.
       const type = await tx.get("SELECT id FROM empty_pack_types WHERE id = ? FOR UPDATE", [typeId]);
@@ -1739,14 +1786,7 @@ app.delete("/api/empty-packs/types/:id", async (req, res) => {
         await tx.run("DELETE FROM empty_pack_types WHERE id = ?", [typeId]);
         return "deleted";
       }
-      // Rates scheduled for later dates would otherwise switch it back on.
-      await tx.run("DELETE FROM empty_pack_rates WHERE type_id = ? AND valid_from > ?", [typeId, today()]);
-      await tx.run(
-        `INSERT INTO empty_pack_rates (type_id, rate, valid_from, created_by)
-         VALUES (?, 0, ?, ?)
-         ON CONFLICT (type_id, valid_from) DO UPDATE SET rate = 0, created_by = EXCLUDED.created_by`,
-        [typeId, today(), actor],
-      );
+      await tx.run("UPDATE empty_pack_types SET enabled = false WHERE id = ?", [typeId]);
       return "stopped";
     });
     if (outcome === "missing") return fail(res, 404, "Product type not found.");
@@ -1793,7 +1833,7 @@ app.post("/api/payments", async (req, res) => {
       const resolved = [];
       for (const line of lines) {
         const info = rateByType.get(line.typeId);
-        if (!info || Number(info.rate) <= 0) {
+        if (!info || !info.enabled || Number(info.rate) <= 0) {
           return fail(res, 400, "One or more selected products has no active rate today.");
         }
         const lineAmount = roundMoney(line.qty * Number(info.rate));

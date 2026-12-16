@@ -1033,11 +1033,12 @@
       $('eps-valid-from').value = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
     }
     const data = state.emptyPackSchemeData;
-    if (!data) { $('eps-types-body').innerHTML = '<tr><td colspan="6">Loading…</td></tr>'; return; }
+    if (!data) { $('eps-types-body').innerHTML = '<tr><td colspan="7">Loading…</td></tr>'; return; }
     $('eps-types-body').innerHTML = data.types.map((t) => {
       const history = t.history.map((h) => `${dateLabel(h.valid_from)} → ${currency(h.rate)}`).join(' · ');
       return `<tr>
         <td><div class="product-cell"><span>${escapeHtml(t.name)}</span></div></td>
+        <td><label class="scheme-switch"><input type="checkbox" role="switch" class="eps-toggle" data-type-id="${escapeHtml(t.id)}"${t.enabled ? ' checked' : ''} aria-label="Accept ${escapeHtml(t.name)} packets" /><span></span></label></td>
         <td class="price">${t.currentRate !== null ? currency(t.currentRate) : '—'}</td>
         <td><div class="inline-rate"><input class="admin-number-input eps-rate-input" data-type-id="${escapeHtml(t.id)}" type="number" min="0" step="0.01" placeholder="keep" aria-label="New rate for ${escapeHtml(t.name)}" /></div></td>
         <td><button class="button button-quiet compact-button eps-rate-save" type="button" data-type-id="${escapeHtml(t.id)}">Update</button></td>
@@ -1100,16 +1101,27 @@
     await applyEmptyPackRates([{ typeId: Number(typeId), rate }], validFrom, `Set ${name}'s rate to ${currency(rate)} from ${formatDdMmYy(validFrom)}?`);
   }
 
-  // The server never removes a type that has collections; it stops it instead.
+  async function toggleEmptyPackType(typeId, enabled) {
+    try {
+      state.emptyPackSchemeData = await request(`/api/empty-packs/types/${encodeURIComponent(typeId)}`, adminOptions({ method: 'PATCH', body: JSON.stringify({ enabled }) }));
+      state.emptyPackRates = undefined; // the payment modal's cached rates may now be stale
+      const message = enabled ? 'Product switched on.' : 'Product switched off. Past collections are kept.';
+      adminMessage(message);
+      toast(message);
+    } catch (error) { adminMessage(error.message, true); }
+    renderEmptyPackScheme(); // also puts the switch back if saving failed
+  }
+
+  // The server never removes a type that has collections; it switches it off instead.
   async function deleteEmptyPackType(typeId) {
-    if (!window.confirm('Delete this product type?\n\nIf packets have ever been collected for it, it is only stopped (rate 0 from today) and all past records are kept.')) return;
+    if (!window.confirm('Delete this product type?\n\nIf packets have ever been collected for it, it is only switched off and all past records are kept.')) return;
     try {
       const result = await request(`/api/empty-packs/types/${encodeURIComponent(typeId)}`, adminOptions({ method: 'DELETE' }));
       state.emptyPackSchemeData = { types: result.types };
       renderEmptyPackScheme();
       state.emptyPackRates = undefined; // the payment modal's cached rates may now be stale
       const message = result.outcome === 'stopped'
-        ? 'Product stopped. Past collections are kept. To restart it, enter a new rate.'
+        ? 'Product switched off. Past collections are kept.'
         : 'Product type deleted.';
       adminMessage(message);
       toast(message);
@@ -4391,6 +4403,9 @@
       if (!event.target.matches('.scheme-toggle')) return;
       const on = event.target.checked;
       saveScheme(event.target.dataset.productId, { enabled: on }, on ? 'Scheme switched on.' : 'Scheme switched off.');
+    });
+    $('eps-types-body').addEventListener('change', (event) => {
+      if (event.target.matches('.eps-toggle')) toggleEmptyPackType(event.target.dataset.typeId, event.target.checked);
     });
     $('eps-add-type-form').addEventListener('submit', addEmptyPackType);
     $('download-backup').addEventListener('click', downloadBackup);
