@@ -1716,30 +1716,41 @@ app.post("/api/empty-packs/types", async (req, res) => {
   }
 });
 
-// Mirrors DELETE /api/products/:id and /api/profiles/:id: refuse when the
-// type has collection history (protects past empty-packets reports), unless
-// ?force=true, which cascades the delete through its items and rate rows.
+// A packet type with collection history is never removed: deleting it only
+// stops it (rate 0 from today), so every packet line and rate already recorded
+// stays. There is deliberately no force option. A type nobody has ever
+// collected has no records to protect and is removed outright.
 app.delete("/api/empty-packs/types/:id", async (req, res) => {
   if (!isAdmin(req)) return fail(res, 403, "Only Admin can delete a packet type.");
   const typeId = positiveInteger(req.params.id);
   if (typeId === null || typeId < 1) return fail(res, 400, "Invalid product type id.");
-  const force = req.query.force === "true";
   try {
-    const type = await database.get("SELECT id FROM empty_pack_types WHERE id = ?", [typeId]);
-    if (!type) return fail(res, 404, "Product type not found.");
-    const history = await database.get(
-      "SELECT COUNT(*) AS count FROM empty_pack_items WHERE type_id = ?",
-      [typeId],
-    );
-    if (Number(history?.count) > 0 && !force) {
-      return fail(res, 409, "This product has collection history and cannot be deleted.");
-    }
-    await withTransaction(async (tx) => {
-      await tx.run("DELETE FROM empty_pack_items WHERE type_id = ?", [typeId]);
-      await tx.run("DELETE FROM empty_pack_rates WHERE type_id = ?", [typeId]);
-      await tx.run("DELETE FROM empty_pack_types WHERE id = ?", [typeId]);
+    const actor = actorLabel(req);
+    const outcome = await withTransaction(async (tx) => {
+      // Row lock: a payment being saved for this type waits for this to finish.
+      const type = await tx.get("SELECT id FROM empty_pack_types WHERE id = ? FOR UPDATE", [typeId]);
+      if (!type) return "missing";
+      const history = await tx.get(
+        "SELECT COUNT(*) AS count FROM empty_pack_items WHERE type_id = ?",
+        [typeId],
+      );
+      if (Number(history?.count) === 0) {
+        await tx.run("DELETE FROM empty_pack_rates WHERE type_id = ?", [typeId]);
+        await tx.run("DELETE FROM empty_pack_types WHERE id = ?", [typeId]);
+        return "deleted";
+      }
+      // Rates scheduled for later dates would otherwise switch it back on.
+      await tx.run("DELETE FROM empty_pack_rates WHERE type_id = ? AND valid_from > ?", [typeId, today()]);
+      await tx.run(
+        `INSERT INTO empty_pack_rates (type_id, rate, valid_from, created_by)
+         VALUES (?, 0, ?, ?)
+         ON CONFLICT (type_id, valid_from) DO UPDATE SET rate = 0, created_by = EXCLUDED.created_by`,
+        [typeId, today(), actor],
+      );
+      return "stopped";
     });
-    res.status(204).end();
+    if (outcome === "missing") return fail(res, 404, "Product type not found.");
+    res.json({ outcome, ...(await buildEmptyPackSchemePayload()) });
   } catch (error) {
     console.error("Failed to delete empty pack type", error);
     fail(res, 500, "Unable to delete the product type.");

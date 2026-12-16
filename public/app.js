@@ -1100,27 +1100,19 @@
     await applyEmptyPackRates([{ typeId: Number(typeId), rate }], validFrom, `Set ${name}'s rate to ${currency(rate)} from ${formatDdMmYy(validFrom)}?`);
   }
 
-  // Mirrors deleteProduct/deleteProfile's history-protected, force-delete-with-
-  // warning pattern.
+  // The server never removes a type that has collections; it stops it instead.
   async function deleteEmptyPackType(typeId) {
-    if (!window.confirm('Delete this product type?')) return;
-    const url = (force) => `/api/empty-packs/types/${encodeURIComponent(typeId)}${force ? '?force=true' : ''}`;
+    if (!window.confirm('Delete this product type?\n\nIf packets have ever been collected for it, it is only stopped (rate 0 from today) and all past records are kept.')) return;
     try {
-      try {
-        await request(url(false), adminOptions({ method: 'DELETE' }));
-      } catch (error) {
-        if (!/history/i.test(error.message)) throw error;
-        if (!window.confirm('This product has collection history.\n\nFORCE DELETE will permanently remove it AND every packet line ever recorded against it — past empty-packets reports will lose that product\'s figures. This cannot be undone.\n\nContinue?')) {
-          adminMessage('Delete cancelled.');
-          return;
-        }
-        await request(url(true), adminOptions({ method: 'DELETE' }));
-      }
-      state.emptyPackSchemeData = { types: (state.emptyPackSchemeData?.types || []).filter((t) => Number(t.id) !== Number(typeId)) };
+      const result = await request(`/api/empty-packs/types/${encodeURIComponent(typeId)}`, adminOptions({ method: 'DELETE' }));
+      state.emptyPackSchemeData = { types: result.types };
       renderEmptyPackScheme();
       state.emptyPackRates = undefined; // the payment modal's cached rates may now be stale
-      adminMessage('Product type deleted.');
-      toast('Product type removed from the empty pack scheme.');
+      const message = result.outcome === 'stopped'
+        ? 'Product stopped. Past collections are kept. To restart it, enter a new rate.'
+        : 'Product type deleted.';
+      adminMessage(message);
+      toast(message);
     } catch (error) { adminMessage(error.message, true); }
   }
 
