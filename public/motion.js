@@ -4,9 +4,71 @@ function startMotion(cfg) {
   const noop = () => {
   };
   document.addEventListener("touchstart", noop, { passive: true });
+  let frame = 0;
+  const place = () => {
+    frame = 0;
+    (cfg.glides || []).forEach(({ group, on }) => {
+      document.querySelectorAll(group).forEach((g) => {
+        const a = g.querySelector(on);
+        if (!a || !a.offsetWidth) return;
+        const next = `${a.offsetLeft}px|${a.offsetTop}px|${a.offsetWidth}px|${a.offsetHeight}px`;
+        if (g.dataset.glide === next) return;
+        const [x, y, w, h] = next.split("|");
+        g.style.setProperty("--gx", x);
+        g.style.setProperty("--gy", y);
+        g.style.setProperty("--gw", w);
+        g.style.setProperty("--gh", h);
+        g.dataset.glide = next;
+      });
+    });
+  };
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(place);
+  };
+  const glideWatch = new MutationObserver(schedule);
+  glideWatch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-pressed", "class", "hidden"] });
+  window.addEventListener("resize", schedule);
+  document.fonts?.ready.then(schedule);
+  schedule();
+  const stopGlide = () => {
+    glideWatch.disconnect();
+    window.removeEventListener("resize", schedule);
+    cancelAnimationFrame(frame);
+  };
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    return () => document.removeEventListener("touchstart", noop);
+    return () => {
+      stopGlide();
+      document.removeEventListener("touchstart", noop);
+    };
   }
+  const magnet = (e) => cfg.magnetic ? e.target.closest?.(cfg.magnetic) : null;
+  const pull = (b, e) => {
+    const r = b.getBoundingClientRect();
+    const part = (v) => Math.max(-1, Math.min(1, v));
+    return `${(part((e.clientX - r.left - r.width / 2) / (r.width / 2)) * 6).toFixed(1)}px ${(part((e.clientY - r.top - r.height / 2) / (r.height / 2)) * 4).toFixed(1)}px`;
+  };
+  const held = /* @__PURE__ */ new WeakMap();
+  const hold = (b, to) => {
+    const next = b.animate([{ translate: to }], { duration: 160, easing: OUT, fill: "forwards" });
+    held.get(b)?.cancel();
+    held.set(b, next);
+  };
+  const onDown = (e) => {
+    const b = magnet(e);
+    if (!b || b.disabled || e.pointerType === "mouse") return;
+    play(b, [{ translate: "0px 0px" }, { translate: pull(b, e), offset: 0.35 }, { translate: "0px 0px" }], 380);
+  };
+  const onMove = (e) => {
+    const b = e.pointerType === "mouse" ? magnet(e) : null;
+    if (b && !b.disabled) hold(b, pull(b, e));
+  };
+  const onOut = (e) => {
+    const b = magnet(e);
+    if (b && held.has(b) && !b.contains(e.relatedTarget)) hold(b, "0px 0px");
+  };
+  document.addEventListener("pointerdown", onDown, { passive: true });
+  document.addEventListener("pointermove", onMove, { passive: true });
+  document.addEventListener("pointerout", onOut, { passive: true });
   const play = (el, frames, duration, extra = {}) => el.animate(frames, { duration, easing: OUT, ...extra });
   let tapped = null;
   let tappedAt = 0;
@@ -91,6 +153,11 @@ function startMotion(cfg) {
       if (!target) continue;
       if (r.type === "attributes") {
         if (r.attributeName === "hidden") {
+          if (cfg.loaders && r.oldValue === null && target.hidden && target.matches(cfg.loaders)) {
+            for (let n = target.nextElementSibling; n; n = n.nextElementSibling) {
+              if (!n.hidden) play(n, [{ opacity: 0, filter: "blur(4px)" }, { opacity: 1, filter: "blur(0px)" }], 280);
+            }
+          }
           if (r.oldValue !== null && !target.hidden) {
             appeared(target);
             const icon = target.querySelector(".status-icon.success");
@@ -134,6 +201,10 @@ function startMotion(cfg) {
   };
   document.addEventListener("toggle", onToggle, true);
   return () => {
+    stopGlide();
+    document.removeEventListener("pointerdown", onDown);
+    document.removeEventListener("pointermove", onMove);
+    document.removeEventListener("pointerout", onOut);
     observer.disconnect();
     document.removeEventListener("touchstart", noop);
     document.removeEventListener("click", onClick, true);
@@ -151,4 +222,7 @@ startMotion({
   menus: '[data-none]',
   expands: '.dash-detail',
   toast: { selector: '.toast', life: 4300 },
+  glides: [{ group: '.view-switcher', on: '.view-button.active' }, { group: '.dash-seg', on: '.dash-seg-btn.active' }],
+  magnetic: '.button-primary',
+  loaders: '.report-status-msg[id$="-loading"]',
 });

@@ -28,3 +28,33 @@ input[type="checkbox"]:not([role="switch"]):focus-visible { outline: 2px solid v
 .scheme-switch span::after { transition: transform .2s cubic-bezier(.23, 1, .32, 1), width .12s ease; }
 .scheme-switch:active input:not(:disabled) + span::after { width: 20px; }
 .scheme-switch:active input:checked:not(:disabled) + span::after { transform: translateX(14px); }
+
+/* View and dashboard toggles: the pill slides across. */
+.view-switcher[data-glide] { position: relative; isolation: isolate; }
+.view-switcher[data-glide]::before {
+  content: ""; position: absolute; left: 0; top: 0; z-index: -1; pointer-events: none; width: var(--gw); height: var(--gh);
+  translate: var(--gx) var(--gy); background: #1a261e; box-shadow: 0 0 0 1px #33453b; border-radius: 5px;
+  transition: translate .28s cubic-bezier(.23, 1, .32, 1), width .28s cubic-bezier(.23, 1, .32, 1);
+}
+.view-switcher[data-glide] > .view-button.active { background: transparent !important; box-shadow: none !important; }
+.view-switcher[data-glide] > button:active { scale: .95; }
+@media (prefers-reduced-motion: reduce) { .view-switcher[data-glide]::before { transition: none; } }
+.dash-seg[data-glide] { position: relative; isolation: isolate; }
+.dash-seg[data-glide]::before {
+  content: ""; position: absolute; left: 0; top: 0; z-index: -1; pointer-events: none; width: var(--gw); height: var(--gh);
+  translate: var(--gx) var(--gy); background: var(--teal);
+  transition: translate .28s cubic-bezier(.23, 1, .32, 1), width .28s cubic-bezier(.23, 1, .32, 1);
+}
+.dash-seg[data-glide] > .dash-seg-btn.active { background: transparent !important; }
+.dash-seg[data-glide] > button:active { scale: .95; }
+@media (prefers-reduced-motion: reduce) { .dash-seg[data-glide]::before { transition: none; } }
+
+/* Report loading lines become skeleton rows (the words stay for screen readers). */
+.report-status-msg[id$="-loading"]:not([hidden]) {
+  display: block; height: 176px; overflow: hidden; color: transparent; padding: 0; border-radius: 8px;
+  background: linear-gradient(90deg, rgba(70,201,149,.06) 25%, rgba(70,201,149,.16) 50%, rgba(70,201,149,.06) 75%); background-size: 200% 100%;
+  -webkit-mask: repeating-linear-gradient(#000 0 34px, transparent 34px 46px); mask: repeating-linear-gradient(#000 0 34px, transparent 34px 46px);
+  animation: skel 1.3s linear infinite;
+}
+@keyframes skel { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .report-status-msg[id$="-loading"] { animation: none; } }
