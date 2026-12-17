@@ -54,6 +54,9 @@
     emptyPacksReportData: null,
     emptyPacksReportLoading: false,
     schemeMaster: true,
+    discounts: [],
+    commissionRates: [],
+    waiting: [],
     emptyPackSchemeData: null,
     emptyPackSchemeLoading: false,
   };
@@ -220,6 +223,7 @@
     if (data.session) state.session = data.session;
     if (Array.isArray(data.items)) state.items = data.items;
     if (Array.isArray(data.payments)) state.payments = data.payments;
+    if (Array.isArray(data.discounts)) state.discounts = data.discounts;
     if ('lastDispatch' in data) state.lastDispatch = data.lastDispatch;
     state.items.forEach((item) => {
       if (state.loadDrafts[item.product_id] === undefined) state.loadDrafts[item.product_id] = 0;
@@ -313,7 +317,7 @@
     localStorage.setItem('dsr-buyer-id', String(buyerId));
     state.loading = true;
     state.dsrTab = 'dispatch';
-    state.session = null; state.items = []; state.payments = []; state.loadDrafts = {}; state.closingDrafts = {}; state.closingSaved = false;
+    state.session = null; state.items = []; state.payments = []; state.discounts = []; state.loadDrafts = {}; state.closingDrafts = {}; state.closingSaved = false;
     state.expandedLoadProduct = null; state.loadHistory = {};
     render();
     try {
@@ -413,6 +417,8 @@
 
   function syncAdminNav() {
     const isAdmin = state.role === 'Admin';
+    // Refresh the waiting count once each time the role changes, then on each visit to Payments.
+    if (syncAdminNav.role !== state.role) { syncAdminNav.role = state.role; loadWaiting(); }
     const key = currentAdminNavKey();
     document.querySelectorAll('[data-admin-only]').forEach((el) => { el.hidden = !isAdmin; });
     document.querySelectorAll('[data-nav-key]').forEach((el) => {
@@ -636,6 +642,7 @@
       });
       renderPaymentsReport();
       renderEmptyPacksReport();
+      renderWaiting();
     }
     if (state.adminTab === 'empty-pack-scheme') { renderEmptyPackScheme(); }
     if (state.adminTab === 'dashboard') { renderAdminDashboard(); }
@@ -916,11 +923,11 @@
       [q(summary.total_payments), q(summary.payment_count), q(summary.buyer_count)].join(','),
       [''],
       [q('DAY-WISE PAYMENTS')],
-      [q('Date'), q('Buyer'), q('Method'), q('Reference'), q('Amount'), q('Recorded By')].join(','),
+      [q('Date'), q('Buyer'), q('Method'), q('Reference'), q('Amount'), q('Recorded By'), q('Product'), q('Packets'), q('Rs a packet'), q('Approved By')].join(','),
     ];
     for (const day of days) {
       for (const p of day.payments.flatMap(expandPaymentRows)) {
-        rows.push([q(day.date), q(p.buyer_name), q(p.method), q(p.label_info || ''), q(p.amount), q(p.created_by || '')].join(','));
+        rows.push([q(day.date), q(p.buyer_name), q(p.method), q(p.label_info || ''), q(p.amount), q(p.created_by || ''), q(p.product_name), q(p.packets), q(p.rate), q(p.approved_by)].join(','));
       }
     }
     rows.push([''], [q('CURRENT OUTSTANDING BALANCES')]);
@@ -2225,6 +2232,8 @@
   }
 
   function renderPayments() {
+    setHidden('discounts-list', !state.discounts.length);
+    $('discounts-list').innerHTML = state.discounts.map((d) => `<div class="discount-row"><span>${d.status === 'WAITING' ? 'Waiting for approval' : 'Rejected'} · Discount · ${escapeHtml(d.product_name)} · ${integer(d.packets)} packets × ${currency(d.rate)}</span><b>${currency(d.amount)}</b></div>`).join('');
     const hasPayments = state.payments.length > 0;
     setHidden('payments-list', !hasPayments);
     setHidden('payments-empty', hasPayments);
@@ -2356,6 +2365,7 @@
     // back to a plain typed amount for EMPTY_PACKETS too (see there).
     const isEmptyPackets = method === 'EMPTY_PACKETS' && !$('payment-empty-packs-field').hidden;
     const isUpi = method === 'UPI';
+    if (isCommissionMethod(method)) return submitCommission(method);
     let amount = Number($('payment-amount').value);
     let chequeDetails = '';
     let voucherDetails = '';
@@ -3576,6 +3586,8 @@
     $('payment-vouchers-list').innerHTML = '';
     $('payment-transfers-list').innerHTML = '';
     $('payment-empty-packs-list').innerHTML = '';
+    $('payment-commission-list').innerHTML = '';
+    state.commissionRates = [];
     // Refetch rates fresh each time the modal opens, rather than carrying a
     // stale cache (or a stale failure) across separate payment entries.
     state.emptyPackRates = undefined;
@@ -3585,6 +3597,133 @@
     window.setTimeout(() => $('payment-amount').focus(), 40);
   }
   function closePayment() { setHidden('payment-modal', true); }
+
+  // ---- Set commission and discount ----------------------------------------
+  const isCommissionMethod = (method) => method === 'COMMISSION' || method === 'DISCOUNT';
+
+  async function showCommissionRows(method) {
+    const discount = method === 'DISCOUNT';
+    $('payment-commission-title').textContent = discount ? 'Discount' : 'Set commission';
+    $('payment-commission-hint').textContent = discount
+      ? (state.role === 'Admin' ? '' : 'The payment is reduced only after Admin approves. Do not repeat a discount already given by a scheme price.')
+      : '';
+    $('payment-commission-list').innerHTML = '';
+    updateCommissionTotal();
+    if (!state.commissionRates.length) {
+      try { state.commissionRates = await request('/api/commissions/rates'); }
+      catch (error) { return toast(error.message, 'error'); }
+    }
+    // The method may have been changed while the rates were loading.
+    if ($('payment-method').value === method && !$('payment-commission-list').children.length) addCommissionRow();
+  }
+
+  function addCommissionRow() {
+    const discount = $('payment-method').value === 'DISCOUNT';
+    const rates = state.commissionRates.filter((r) => discount || Number(r.rate) > 0);
+    const row = document.createElement('div');
+    row.className = 'transfer-row commission-row';
+    row.innerHTML = `
+      <label class="transfer-field"><span>Product</span><select class="commission-product"><option value="">Choose…</option>${rates.map((r) => `<option value="${escapeHtml(r.id)}" data-rate="${Number(r.rate)}">${escapeHtml(r.name)}</option>`).join('')}</select></label>
+      <label class="transfer-field"><span>Packets</span><input type="number" class="commission-packets" min="1" step="1" inputmode="numeric" /></label>
+      <label class="transfer-field"><span>${discount ? '₹ less a packet' : '₹ a packet'}</span><input type="number" class="commission-rate" min="0.01" step="0.01" ${discount ? '' : 'readonly tabindex="-1"'} /></label>
+      <button type="button" class="transfer-row-delete" aria-label="Remove product"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14m-9 4v6m4-6v6M9 7V4h6v3m-8 0 1 13h8l1-13"/></svg></button>`;
+    $('payment-commission-list').appendChild(row);
+    updateCommissionTotal();
+  }
+
+  function commissionLines() {
+    return Array.from(document.querySelectorAll('#payment-commission-list .commission-row')).map((row) => ({
+      rateId: Number(row.querySelector('.commission-product').value),
+      packets: Number(row.querySelector('.commission-packets').value),
+      rate: Number(row.querySelector('.commission-rate').value),
+    }));
+  }
+
+  function updateCommissionTotal() {
+    const total = roundMoney(commissionLines().reduce((sum, l) => sum + roundMoney((l.packets || 0) * (l.rate || 0)), 0));
+    $('payment-commission-total').textContent = currency(total);
+    if (isCommissionMethod($('payment-method').value)) $('payment-amount').value = total > 0 ? total.toFixed(2) : '';
+  }
+
+  async function submitCommission(method) {
+    const lines = commissionLines().filter((l) => l.rateId || l.packets);
+    if (!lines.length || lines.some((l) => !l.rateId || !Number.isInteger(l.packets) || l.packets < 1 || !(l.rate > 0))) {
+      return toast(method === 'DISCOUNT' ? 'Choose a product, packets and ₹ less on every line.' : 'Choose a product and packets on every line.', 'error');
+    }
+    setBusy(true);
+    try {
+      const result = await request('/api/commissions', { method: 'POST', body: JSON.stringify({ dsrId: Number(state.session.id), kind: method, note: $('payment-label').value.trim(), lines }) });
+      closePayment();
+      toast(result.waiting ? 'Sent to Admin for approval.' : 'Payment added to this route.');
+      hydratePayload(await request(`/api/dsr/active/${encodeURIComponent(state.selectedBuyerId)}`));
+      render();
+    } catch (error) { toast(error.message, 'error'); } finally { setBusy(false); }
+  }
+
+  // ---- Admin: discounts waiting for approval, and the rate list -----------
+  function renderWaiting() {
+    const count = state.role === 'Admin' ? state.waiting.length : 0;
+    if ($('nav-waiting-count')) { $('nav-waiting-count').textContent = count; $('nav-waiting-count').hidden = !count; }
+    if (!$('pr-waiting-body')) return;
+    setHidden('pr-waiting-empty', state.waiting.length > 0);
+    setHidden('pr-waiting-table', !state.waiting.length);
+    $('pr-waiting-body').innerHTML = state.waiting.map((w) => `<tr>
+      <td class="stock-quiet">${dateLabel(w.created_at)} · ${timeLabel(w.created_at)}<br>${escapeHtml(w.created_by)}</td>
+      <td>${escapeHtml(w.buyer_name)}</td>
+      <td>${escapeHtml(w.product_name)}</td>
+      <td class="stock-quiet">${integer(w.packets)}</td>
+      <td class="stock-quiet">${currency(w.rate)}</td>
+      <td class="price">${currency(w.amount)}</td>
+      <td class="stock-quiet">${escapeHtml(w.note || '—')}</td>
+      <td><div class="commission-actions">
+        <button class="button button-primary compact-button" type="button" data-decide="approve" data-entry="${escapeHtml(w.id)}">Approve</button>
+        <button class="button button-quiet compact-button" type="button" data-decide="reject" data-entry="${escapeHtml(w.id)}">Reject</button>
+      </div></td>
+    </tr>`).join('');
+  }
+
+  async function loadWaiting() {
+    if (state.role !== 'Admin') { state.waiting = []; return renderWaiting(); }
+    try { state.waiting = await request('/api/commissions/waiting'); renderWaiting(); }
+    catch (error) { adminMessage(error.message, true); }
+  }
+
+  async function decideDiscount(button) {
+    const entry = state.waiting.find((w) => String(w.id) === button.dataset.entry);
+    if (!entry) return;
+    const approve = button.dataset.decide === 'approve';
+    if (!window.confirm(`${approve ? 'Approve' : 'Reject'} ${currency(entry.amount)} discount for ${entry.buyer_name}?`)) return;
+    button.disabled = true;
+    try {
+      await request(`/api/commissions/${encodeURIComponent(entry.id)}/${approve ? 'approve' : 'reject'}`, { method: 'POST' });
+      adminMessage(approve ? 'Discount approved. Payment reduced.' : 'Discount rejected.');
+      if (state.selectedBuyerId) hydratePayload(await request(`/api/dsr/active/${encodeURIComponent(state.selectedBuyerId)}`));
+      if (approve) loadPaymentsReport();
+      render();
+    } catch (error) { adminMessage(error.message, true); }
+    loadWaiting();
+  }
+
+  async function loadCommissionRates() {
+    if (!$('pr-rates-body')) return;
+    try {
+      const rates = await request('/api/commissions/rates');
+      $('pr-rates-body').innerHTML = rates.map((r) => `<tr>
+        <td>${escapeHtml(r.name)}</td>
+        <td><div class="inline-rate"><span>₹</span><input class="admin-number-input" type="number" min="0" step="0.01" value="${Number(r.rate)}" data-rate-input="${escapeHtml(r.id)}" aria-label="Commission for ${escapeHtml(r.name)}" /></div></td>
+        <td><button class="button button-quiet compact-button" type="button" data-save-rate="${escapeHtml(r.id)}">Save</button></td>
+      </tr>`).join('');
+    } catch (error) { adminMessage(error.message, true); }
+  }
+
+  async function saveCommissionRate(id) {
+    const raw = document.querySelector(`[data-rate-input="${CSS.escape(id)}"]`).value;
+    if (raw === '' || !(Number(raw) >= 0)) return adminMessage('Enter a rate of zero or more.', true);
+    try {
+      await request(`/api/commissions/rates/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ rate: Number(raw) }) });
+      adminMessage('Commission rate saved.');
+    } catch (error) { adminMessage(error.message, true); }
+  }
 
   function addChequeRow() {
     const row = document.createElement('div');
@@ -3728,11 +3867,25 @@
     const wasVoucher = !$('payment-vouchers-field').hidden;
     const wasBankTransfer = !$('payment-transfers-field').hidden;
     const wasEmptyPackets = !$('payment-empty-packs-field').hidden;
+    const isCommission = isCommissionMethod(method);
+    const wasCommission = !$('payment-commission-field').hidden;
+    setHidden('payment-commission-field', !isCommission);
+    // These are dated when saved (or approved), so there is no date to pick.
+    $('payment-date').closest('.form-field').hidden = isCommission;
+    $('submit-payment').textContent = method === 'DISCOUNT' && state.role !== 'Admin' ? 'Send for approval' : 'Save payment';
     setHidden('payment-upi-name-field', !isUpi);
     if (!isUpi) $('payment-upi-name').value = '';
     setHidden('payment-cheques-field', !isCheque);
     setHidden('payment-vouchers-field', !isVoucher);
     setHidden('payment-transfers-field', !isBankTransfer);
+    if (isCommission) {
+      $('payment-amount').readOnly = true;
+      setHidden('payment-empty-packs-field', true);
+      $('payment-modal').querySelector('.modal').classList.toggle('modal-wide', true);
+      await showCommissionRows(method);
+      return;
+    }
+    if (wasCommission) $('payment-amount').value = '';
     if (isCheque) {
       $('payment-amount').readOnly = true;
       setHidden('payment-empty-packs-field', true);
@@ -4301,6 +4454,8 @@
         if (!$('pr-from').value) $('pr-from').value = firstOfMonth();
         if (!$('pr-to').value)   $('pr-to').value   = todayIso();
         if (!state.paymentsReportData && !state.paymentsReportLoading) loadPaymentsReport();
+        loadWaiting();
+        loadCommissionRates();
         if (!$('eprep-from').value) $('eprep-from').value = firstOfMonth();
         if (!$('eprep-to').value)   $('eprep-to').value   = todayIso();
         if (!state.emptyPacksReportData && !state.emptyPacksReportLoading) loadEmptyPacksReport();
@@ -4329,6 +4484,31 @@
       renderAdmin();
       fadeIn($('admin-content'));
     }));
+    $('add-commission-row').addEventListener('click', addCommissionRow);
+    $('payment-commission-list').addEventListener('input', updateCommissionTotal);
+    $('payment-commission-list').addEventListener('change', (event) => {
+      if (!event.target.matches('.commission-product')) return;
+      // A set commission takes its rate from the list; a discount's is typed.
+      if ($('payment-method').value === 'COMMISSION') {
+        event.target.closest('.commission-row').querySelector('.commission-rate').value = event.target.selectedOptions[0]?.dataset.rate || '';
+      }
+      updateCommissionTotal();
+    });
+    $('payment-commission-list').addEventListener('click', (event) => {
+      const remove = event.target.closest('.transfer-row-delete');
+      if (!remove) return;
+      remove.closest('.commission-row').remove();
+      if (!$('payment-commission-list').children.length) addCommissionRow();
+      updateCommissionTotal();
+    });
+    $('pr-waiting-body').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-decide]');
+      if (button) decideDiscount(button);
+    });
+    $('pr-rates-body').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-save-rate]');
+      if (button) saveCommissionRate(button.dataset.saveRate);
+    });
     $('product-form').addEventListener('submit', submitProduct);
     $('profile-form').addEventListener('submit', submitProfile);
     $('purchase-form').addEventListener('submit', submitPurchase);

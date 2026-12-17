@@ -84,7 +84,7 @@
           </button>
           <button class="nav-item" type="button" data-admin-only hidden data-nav-key="payments" data-nav-tab="payments-report" data-nav-then='[data-pr-view="all"]' data-testid="button-nav-payments" title="Payments &amp; balances">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg>
-            <span>Payments &amp; balances</span>
+            <span>Payments &amp; balances</span><span id="nav-waiting-count" class="nav-count" hidden></span>
           </button>
           <button class="nav-item" type="button" data-admin-only hidden data-nav-key="inward" data-nav-tab="purchases" data-testid="button-nav-inward" title="Inventory inwarding">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5zM3 8l9 5 9-5M12 13v8"/></svg>
@@ -272,6 +272,7 @@
                 <button class="button button-outline" id="add-payment" type="button" data-testid="button-add-payment">+ Add payment</button>
               </div>
               <div id="payments-list" class="payments-list"></div>
+              <div id="discounts-list" class="discounts-list" hidden></div>
               <div id="payments-empty" class="payments-empty" hidden><span class="empty-line"></span><p>No payments recorded on this route yet.</p><span class="empty-line"></span></div>
               <div class="settle-bar" id="settle-bar">
                 <div class="settle-bar-stats">
@@ -746,9 +747,25 @@
                <div class="admin-tabs sub-tabs" role="tablist" aria-label="Payments report views">
                  <button class="admin-tab active" type="button" data-pr-view="all">All payments</button>
                  <button class="admin-tab" type="button" data-pr-view="empty-packs">Empty packets summary</button>
+                 <button class="admin-tab" type="button" data-pr-view="rates">Commission rates</button>
                </div>
 
                <div data-pr-panel="all">
+               <div id="pr-waiting-section">
+                 <div class="admin-section-heading">
+                   <div>
+                     <div class="section-kicker"><span>DISCOUNTS</span></div>
+                     <h2>Waiting for approval</h2>
+                   </div>
+                 </div>
+                 <p id="pr-waiting-empty" class="report-status-msg">Nothing is waiting for approval.</p>
+                 <div class="table-shell" id="pr-waiting-table" hidden>
+                   <table class="route-table admin-table">
+                     <thead><tr><th>ENTERED</th><th>BUYER</th><th>PRODUCT</th><th>PACKETS</th><th>₹ LESS</th><th>AMOUNT</th><th>NOTE</th><th></th></tr></thead>
+                     <tbody id="pr-waiting-body"></tbody>
+                   </table>
+                 </div>
+               </div>
                <div class="report-filters">
                  <div class="report-filter-group">
                    <label class="report-filter-field">
@@ -803,6 +820,16 @@
                    </table>
                  </div>
                </div>
+               </div>
+
+               <div data-pr-panel="rates" hidden>
+                 <p class="report-status-msg">Set commission per packet, the same for every buyer. Enter 0 to stop offering it for a product.</p>
+                 <div class="table-shell">
+                   <table class="route-table admin-table">
+                     <thead><tr><th>PRODUCT</th><th>₹ A PACKET</th><th></th></tr></thead>
+                     <tbody id="pr-rates-body"></tbody>
+                   </table>
+                 </div>
                </div>
 
                <div data-pr-panel="empty-packs" hidden>
@@ -1002,7 +1029,7 @@
         <div class="section-kicker"><span class="section-number">03</span><span>COLLECTION</span></div>
         <h2 id="payment-modal-title">Record a payment</h2><p class="modal-intro">Add the collection against <strong id="payment-buyer-name">this route</strong>.</p>
         <form id="payment-form">
-          <label class="form-field"><span>Payment method</span><select id="payment-method" required data-testid="select-payment-method"><option value="CASH">Cash</option><option value="HDFC_SCANNER">HDFC scanner</option><option value="BANK_TRANSFER" id="payment-method-bank-transfer" hidden>Bank transfer</option><option value="BANK_TRANSFER_HDFC">Bank transfer to HDFC</option><option value="BANK_TRANSFER_UNION">Bank transfer to Union</option><option value="UPI">UPI</option><option value="CHEQUE">Cheque</option><option value="EMPTY_PACKETS">Empty packets</option><option value="VOUCHERS">Vouchers</option><option value="CLAIMS" id="payment-method-claims" hidden>Claims</option><option value="OTHERS">Others</option></select></label>
+          <label class="form-field"><span>Payment method</span><select id="payment-method" required data-testid="select-payment-method"><option value="CASH">Cash</option><option value="HDFC_SCANNER">HDFC scanner</option><option value="BANK_TRANSFER" id="payment-method-bank-transfer" hidden>Bank transfer</option><option value="BANK_TRANSFER_HDFC">Bank transfer to HDFC</option><option value="BANK_TRANSFER_UNION">Bank transfer to Union</option><option value="UPI">UPI</option><option value="CHEQUE">Cheque</option><option value="EMPTY_PACKETS">Empty packets</option><option value="VOUCHERS">Vouchers</option><option value="CLAIMS" id="payment-method-claims" hidden>Claims</option><option value="COMMISSION">Set commission</option><option value="DISCOUNT">Discount</option><option value="OTHERS">Others</option></select></label>
           <div class="form-field" id="payment-upi-name-field" hidden>
             <span>Account holder name</span>
             <input id="payment-upi-name" type="text" maxlength="80" placeholder="Name on the UPI account" data-testid="input-payment-upi-name" />
@@ -1038,12 +1065,19 @@
               <strong id="payment-empty-packs-total">₹0.00</strong>
             </div>
           </div>
+          <div class="form-field" id="payment-commission-field" hidden>
+            <span id="payment-commission-title">Set commission</span>
+            <div id="payment-commission-list" class="transfer-rows"></div>
+            <button class="button button-quiet compact-button" type="button" id="add-commission-row">+ Add product</button>
+            <div class="transfer-total-row"><span>Total</span><strong id="payment-commission-total">₹0.00</strong></div>
+            <small class="attribution-line" id="payment-commission-hint"></small>
+          </div>
           <div class="form-row-2col">
             <label class="form-field"><span>Reference / label <em>Optional</em></span><input id="payment-label" type="text" maxlength="80" placeholder="e.g. Till 04 · receipt 182" data-testid="input-payment-label" /></label>
             <label class="form-field"><span>Date</span><input id="payment-date" type="date" data-testid="input-payment-date" /></label>
           </div>
             <label class="form-field"><span>Amount</span><div class="amount-input"><span>₹</span><input id="payment-amount" type="number" min="0.01" step="0.01" placeholder="0.00" required data-testid="input-payment-amount" /></div></label>
-          <div class="modal-actions"><button class="button button-quiet" id="cancel-payment" type="button">Cancel</button><button class="button button-primary" type="submit" data-testid="button-submit-payment">Save payment</button></div>
+          <div class="modal-actions"><button class="button button-quiet" id="cancel-payment" type="button">Cancel</button><button class="button button-primary" id="submit-payment" type="submit" data-testid="button-submit-payment">Save payment</button></div>
         </form>
       </div>
     </div>

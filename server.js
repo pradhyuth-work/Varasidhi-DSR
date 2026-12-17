@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { database, withTransaction } from "./database.js";
 import { teamRouter, portalAdminRouter } from "./team-access.js";
 import { ensureSchemes } from "./schemes.js";
+import { commissionRouter, openDiscounts, ensureCommissions, COMMISSION_METHODS } from "./commissions.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, "public");
@@ -191,7 +192,12 @@ async function getSessionPayload(sessionId) {
       WHERE dsr_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`,
     [sessionId],
   );
-  return { session, items, payments, lastDispatch: lastDispatch || null };
+  // Never let this list stop a route from opening.
+  const discounts = await openDiscounts(session.buyer_id).catch((error) => {
+    console.error("Failed to load discounts", error);
+    return [];
+  });
+  return { session, items, payments, discounts, lastDispatch: lastDispatch || null };
 }
 
 // `actor` is the role label to stamp on a session/items row THIS call has to
@@ -1797,6 +1803,8 @@ app.delete("/api/empty-packs/types/:id", async (req, res) => {
   }
 });
 
+app.use("/api/commissions", commissionRouter({ isAdmin, actorLabel, getOrCreateActiveSession }));
+
 app.post("/api/payments", async (req, res) => {
   const dsrId = positiveInteger(req.body?.dsrId);
   const method = String(req.body?.method || "").trim();
@@ -1806,6 +1814,11 @@ app.post("/api/payments", async (req, res) => {
 
   if (dsrId === null || dsrId < 1 || !method) {
     return fail(res, 400, "A payment method is required.");
+  }
+
+  // These carry a worked-out amount, so a typed one is never accepted.
+  if (COMMISSION_METHODS.includes(method)) {
+    return fail(res, 400, "Enter commission and discount by product and packets.");
   }
 
   // Itemized empty-packets path: packets x current rate, computed and
@@ -2189,11 +2202,14 @@ const BACKUP_TABLES = [
   "stock_returns",
   "stock_adjustments",
   "balance_adjustments",
+  "commission_rates",
+  "commission_entries",
 ];
 
 app.get("/api/backup", async (req, res) => {
   if (!isAdmin(req)) return fail(res, 403, "Only Admin can download a database backup.");
   try {
+    await ensureCommissions();
     const tables = {};
     const rowCounts = {};
     for (const table of BACKUP_TABLES) {
@@ -2629,6 +2645,7 @@ app.get("/api/reports/payments", async (req, res) => {
     // keep getting added to it on later real days. Filtering on s.date made
     // recent payments on a long-open route invisible to any recent-date
     // filter; see the investigation that preceded this fix.
+    await ensureCommissions();
     const rows = await database.all(
       // to_char(...), not ::date — a native `date` value comes back from
       // node-pg as a JS Date (serialised with a timezone-shifted ISO string,
@@ -2636,8 +2653,10 @@ app.get("/api/reports/payments", async (req, res) => {
       // to_char always returns text, matching s.date's existing shape.
       `SELECT p.id, p.dsr_id, p.method, p.label_info, p.amount, p.created_by, p.paid_at,
               to_char(p.paid_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS date,
-              pr.name AS buyer_name, pr.id AS buyer_id
+              pr.name AS buyer_name, pr.id AS buyer_id,
+              ce.product_name, ce.packets, ce.rate, ce.decided_by AS approved_by
          FROM payments p
+         LEFT JOIN commission_entries ce ON ce.payment_id = p.id
          JOIN dsr_sessions s  ON s.id  = p.dsr_id
          JOIN profiles     pr ON pr.id = s.buyer_id
         WHERE (p.paid_at AT TIME ZONE 'Asia/Kolkata')::date >= ?::date
@@ -2658,7 +2677,7 @@ app.get("/api/reports/payments", async (req, res) => {
       if (!dayMap.has(row.date)) dayMap.set(row.date, { date: row.date, day_total: 0, payments: [] });
       const day = dayMap.get(row.date);
       day.day_total = roundMoney(day.day_total + amount);
-      day.payments.push({ id: row.id, dsr_id: row.dsr_id, buyer_name: row.buyer_name, buyer_id: row.buyer_id, method: row.method, label_info: row.label_info, amount, created_by: row.created_by, paid_at: row.paid_at });
+      day.payments.push({ id: row.id, dsr_id: row.dsr_id, buyer_name: row.buyer_name, buyer_id: row.buyer_id, method: row.method, label_info: row.label_info, amount, created_by: row.created_by, paid_at: row.paid_at, product_name: row.product_name, packets: row.packets, rate: row.rate, approved_by: row.approved_by });
     }
 
     // Current balances + last settled date for all profiles

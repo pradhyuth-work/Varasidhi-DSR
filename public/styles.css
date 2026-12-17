@@ -1161,3 +1161,30 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .scheme-switch input:disabled { cursor: not-allowed; }
 .scheme-switch input:disabled + span { opacity: .45; }
 .scheme-switch.is-paused span { opacity: .5; }
+
+/* Commission and discount entries */
+.discounts-list { display: grid; gap: 6px; margin: 8px 0; }
+.discount-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; padding: 10px 12px; border: 1px dashed currentColor; border-radius: 6px; font-size: 12px; }
+.discount-row b { white-space: nowrap; }
+.commission-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.nav-count { margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: 10px; line-height: 18px; text-align: center; }
+#pr-waiting-section { margin-bottom: 24px; }
+/* Stays visible when the side rail is collapsed to icons. */
+.nav-item:has(.nav-count) { position: relative; }
+.nav-item .nav-count:not([hidden]) { display: block !important; position: absolute; top: 4px; right: 4px; opacity: 1 !important; width: auto !important; visibility: visible !important; }
+/* Phone: each waiting discount is a card, so Approve and Reject are on screen. */
+@media (max-width: 640px) {
+  #pr-waiting-table table, #pr-waiting-table tbody { display: block; width: 100%; min-width: 0 !important; }
+  #pr-waiting-table thead { display: none; }
+  #pr-waiting-table tr { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 14px; border-bottom: 1px solid rgba(255,255,255,.08); }
+  #pr-waiting-table td { display: block; height: auto !important; min-height: 0; line-height: 1.5; padding: 0 !important; border: 0 !important; text-align: left !important; white-space: normal !important; }
+  #pr-waiting-table td:nth-child(1) { grid-column: 1 / -1; order: 1; }
+  #pr-waiting-table td:nth-child(2), #pr-waiting-table td:nth-child(3) { grid-column: 1 / -1; order: 2; }
+  #pr-waiting-table td:nth-child(4) { order: 3; }
+  #pr-waiting-table td:nth-child(4)::after { content: ' packets'; }
+  #pr-waiting-table td:nth-child(5) { order: 4; }
+  #pr-waiting-table td:nth-child(5)::after { content: ' less each'; }
+  #pr-waiting-table td:nth-child(6) { grid-column: 1 / -1; order: 5; font-size: 1.2rem; }
+  #pr-waiting-table td:nth-child(7) { grid-column: 1 / -1; order: 6; }
+  #pr-waiting-table td:nth-child(8) { grid-column: 1 / -1; order: 7; margin-top: 8px; }
+}
