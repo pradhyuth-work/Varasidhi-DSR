@@ -894,8 +894,8 @@
               <div class="admin-grid">
                 <div class="admin-card">
                   <div class="section-kicker"><span class="section-number">01</span><span>RATE SCHEME</span></div>
-                  <h2>Update empty packet rates</h2>
-                  <p class="card-copy">Set new product-wise rates effective from a date. Leave a field blank to keep the current rate; enter 0 to stop accepting that product from this date.</p>
+                  <h2>Empty packet scheme by product</h2>
+                  <p class="card-copy">Switch on the products that have the scheme. Only those can be picked for empty packets. Set ₹ a packet and the date it starts.</p>
                   <label class="form-field"><span>New rates apply from</span><input id="eps-valid-from" type="date" /></label>
                   <button class="button button-primary" type="button" id="eps-save-rates">Save rates from this date</button>
                 </div>
@@ -905,21 +905,23 @@
                 </div>
               </div>
 
-              <div class="admin-section-heading"><div><div class="section-kicker"><span class="section-number">02</span><span>PRODUCT TYPES</span></div><h2>Rates &amp; history</h2></div></div>
+              <div class="admin-section-heading"><div><div class="section-kicker"><span class="section-number">02</span><span>PRODUCTS</span></div><h2>Rates &amp; history</h2></div></div>
               <div class="table-shell">
                 <table class="route-table admin-table">
-                  <thead><tr><th>PRODUCT</th><th>ON / OFF</th><th>CURRENT RATE</th><th>NEW RS/PACK</th><th></th><th>HISTORY</th><th></th></tr></thead>
+                  <thead><tr><th>PRODUCT</th><th>ON / OFF</th><th>CURRENT RATE</th><th>NEW RS/PACK</th><th></th><th>HISTORY</th></tr></thead>
                   <tbody id="eps-types-body"></tbody>
                 </table>
               </div>
 
-              <div class="admin-section-heading" style="margin-top:26px"><div><div class="section-kicker"><span class="section-number">03</span><span>NEW PRODUCT TYPE</span></div><h2>Add a new product type</h2></div></div>
-              <form class="admin-card" id="eps-add-type-form" style="max-width:520px">
-                <label class="form-field"><span>Product name</span><input id="eps-type-name" required maxlength="60" placeholder="e.g. NOVA" /></label>
-                <label class="form-field"><span>Group <em>Optional</em></span><input id="eps-type-grp" maxlength="40" placeholder="e.g. IPM" /></label>
-                <label class="form-field"><span>Starting rate</span><div class="amount-input"><span>₹</span><input id="eps-type-rate" type="number" min="0" step="0.01" required placeholder="0.00" /></div></label>
-                <button class="button button-quiet compact-button" type="submit" id="eps-add-type-btn">+ Add a new product type</button>
-              </form>
+              <div id="eps-old-section" hidden>
+                <div class="admin-section-heading" style="margin-top:26px"><div><div class="section-kicker"><span class="section-number">03</span><span>OLD ENTRIES</span></div><h2>Packets collected under old names</h2></div></div>
+                <div class="table-shell">
+                  <table class="route-table admin-table">
+                    <thead><tr><th>OLD NAME</th><th>PACKETS</th><th>SHOW IN REPORTS AS</th></tr></thead>
+                    <tbody id="eps-old-body"></tbody>
+                  </table>
+                </div>
+              </div>
             </section>
 
             <section class="admin-panel" data-admin-panel="team-access" id="team-access-panel" hidden></section>
@@ -1051,19 +1053,6 @@
             <div id="payment-transfers-list" class="transfer-rows"></div>
             <button class="button button-quiet compact-button add-transfer-btn" type="button" id="add-transfer-row">+ Add transfer</button>
             <div class="transfer-total-row"><span>Total</span><strong id="payment-transfers-total">₹0.00</strong></div>
-          </div>
-          <div class="form-field" id="payment-empty-packs-field" hidden>
-            <span>Empty packets collected</span>
-            <div class="table-shell">
-              <table class="route-table empty-pack-table">
-                <thead><tr><th>PRODUCT</th><th>RS/PACK</th><th>PACKETS</th><th>AMOUNT</th></tr></thead>
-                <tbody id="payment-empty-packs-list"></tbody>
-              </table>
-            </div>
-            <div class="cheque-total-row">
-              <span><span id="payment-empty-packs-packet-count">0</span> packets · <span id="payment-empty-packs-type-count">0</span> products</span>
-              <strong id="payment-empty-packs-total">₹0.00</strong>
-            </div>
           </div>
           <div class="form-field" id="payment-commission-field" hidden>
             <span id="payment-commission-title">Set commission</span>

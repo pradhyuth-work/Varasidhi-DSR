@@ -50,7 +50,7 @@
     paymentsReportLoading: false,
     paymentsReportPage: 0,
     prView: 'all',
-    emptyPackRates: undefined,
+    packRates: [],
     emptyPacksReportData: null,
     emptyPacksReportLoading: false,
     schemeMaster: true,
@@ -1030,29 +1030,29 @@
   // ---- Empty pack scheme (Admin tab) --------------------------------------
   function renderEmptyPackScheme() {
     if (!$('eps-types-body')) return;
-    if (!$('eps-valid-from').value) {
-      // Built from todayIso() (IST), not new Date()/toISOString() — those
-      // convert through UTC and can land on the wrong day depending on the
-      // browser's own timezone, same reasoning as todayIso() itself above.
-      const [y, m] = todayIso().split('-').map(Number);
-      const nextY = m === 12 ? y + 1 : y;
-      const nextM = m === 12 ? 1 : m + 1;
-      $('eps-valid-from').value = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
-    }
+    if (!$('eps-valid-from').value) $('eps-valid-from').value = todayIso();
     const data = state.emptyPackSchemeData;
-    if (!data) { $('eps-types-body').innerHTML = '<tr><td colspan="7">Loading…</td></tr>'; return; }
-    $('eps-types-body').innerHTML = data.types.map((t) => {
+    if (!data) { $('eps-types-body').innerHTML = '<tr><td colspan="6">Loading…</td></tr>'; return; }
+    // Switched-on products first, then the rest in product order.
+    const types = [...data.types].sort((x, y) => Number(y.enabled) - Number(x.enabled));
+    $('eps-types-body').innerHTML = types.map((t) => {
       const history = t.history.map((h) => `${dateLabel(h.valid_from)} → ${currency(h.rate)}`).join(' · ');
       return `<tr>
         <td><div class="product-cell"><span>${escapeHtml(t.name)}</span></div></td>
-        <td><label class="scheme-switch"><input type="checkbox" role="switch" class="eps-toggle" data-type-id="${escapeHtml(t.id)}"${t.enabled ? ' checked' : ''} aria-label="Accept ${escapeHtml(t.name)} packets" /><span></span></label></td>
+        <td><label class="scheme-switch"><input type="checkbox" role="switch" class="eps-toggle" data-type-id="${escapeHtml(t.id)}"${t.enabled ? ' checked' : ''} aria-label="Scheme for ${escapeHtml(t.name)}" /><span></span></label></td>
         <td class="price">${t.currentRate !== null ? currency(t.currentRate) : '—'}</td>
-        <td><div class="inline-rate"><input class="admin-number-input eps-rate-input" data-type-id="${escapeHtml(t.id)}" type="number" min="0" step="0.01" placeholder="keep" aria-label="New rate for ${escapeHtml(t.name)}" /></div></td>
+        <td><div class="inline-rate"><input class="admin-number-input eps-rate-input" data-type-id="${escapeHtml(t.id)}" type="number" min="0" step="0.01" placeholder="₹" aria-label="New rate for ${escapeHtml(t.name)}" /></div></td>
         <td><button class="button button-quiet compact-button eps-rate-save" type="button" data-type-id="${escapeHtml(t.id)}">Update</button></td>
         <td class="stock-quiet">${history || '—'}</td>
-        <td><button class="delete-profile" type="button" data-delete-empty-pack-type="${escapeHtml(t.id)}">Delete</button></td>
       </tr>`;
     }).join('');
+    const oldNames = data.oldNames || [];
+    setHidden('eps-old-section', !oldNames.length);
+    $('eps-old-body').innerHTML = oldNames.map((o) => `<tr>
+      <td>${escapeHtml(o.name)}</td>
+      <td class="stock-quiet">${integer(o.packets)}</td>
+      <td><select class="eps-move" data-type-id="${escapeHtml(o.id)}" aria-label="Product for ${escapeHtml(o.name)}"><option value="">Keep as ${escapeHtml(o.name)}</option>${data.types.map((t) => `<option value="${escapeHtml(t.id)}"${Number(o.moved_to) === Number(t.id) ? ' selected' : ''}>${escapeHtml(t.name)}</option>`).join('')}</select></td>
+    </tr>`).join('');
   }
 
   async function loadEmptyPackScheme() {
@@ -1082,7 +1082,6 @@
     try {
       state.emptyPackSchemeData = await request('/api/empty-packs/scheme', adminOptions({ method: 'POST', body: JSON.stringify({ validFrom, rates }) }));
       renderEmptyPackScheme();
-      state.emptyPackRates = undefined; // the payment modal's cached rates may now be stale
       adminMessage('Empty pack rates updated.');
       toast(`Rates updated from ${formatDdMmYy(validFrom)}.`);
     } catch (error) { adminMessage(error.message, true); }
@@ -1111,7 +1110,6 @@
   async function toggleEmptyPackType(typeId, enabled) {
     try {
       state.emptyPackSchemeData = await request(`/api/empty-packs/types/${encodeURIComponent(typeId)}`, adminOptions({ method: 'PATCH', body: JSON.stringify({ enabled }) }));
-      state.emptyPackRates = undefined; // the payment modal's cached rates may now be stale
       const message = enabled ? 'Product switched on.' : 'Product switched off. Past collections are kept.';
       adminMessage(message);
       toast(message);
@@ -1119,37 +1117,13 @@
     renderEmptyPackScheme(); // also puts the switch back if saving failed
   }
 
-  // The server never removes a type that has collections; it switches it off instead.
-  async function deleteEmptyPackType(typeId) {
-    if (!window.confirm('Delete this product type?\n\nIf packets have ever been collected for it, it is only switched off and all past records are kept.')) return;
+  async function moveEmptyPackOldName(typeId, targetId) {
     try {
-      const result = await request(`/api/empty-packs/types/${encodeURIComponent(typeId)}`, adminOptions({ method: 'DELETE' }));
-      state.emptyPackSchemeData = { types: result.types };
-      renderEmptyPackScheme();
-      state.emptyPackRates = undefined; // the payment modal's cached rates may now be stale
-      const message = result.outcome === 'stopped'
-        ? 'Product switched off. Past collections are kept.'
-        : 'Product type deleted.';
-      adminMessage(message);
-      toast(message);
+      state.emptyPackSchemeData = await request(`/api/empty-packs/types/${encodeURIComponent(typeId)}/move`, adminOptions({ method: 'PATCH', body: JSON.stringify({ typeId: Number(targetId) || null }) }));
+      state.emptyPacksReportData = null;
+      adminMessage('Old entries updated.');
     } catch (error) { adminMessage(error.message, true); }
-  }
-
-  async function addEmptyPackType(event) {
-    event.preventDefault();
-    const name = $('eps-type-name').value.trim();
-    const grp = $('eps-type-grp').value.trim();
-    const rate = Number($('eps-type-rate').value);
-    if (!name) return adminMessage('Enter a product name.', true);
-    if (!Number.isFinite(rate) || rate < 0) return adminMessage('Enter a non-negative starting rate.', true);
-    try {
-      state.emptyPackSchemeData = await request('/api/empty-packs/types', adminOptions({ method: 'POST', body: JSON.stringify({ name, grp, rate }) }));
-      $('eps-add-type-form').reset();
-      renderEmptyPackScheme();
-      state.emptyPackRates = undefined;
-      adminMessage(`${name} added to the empty pack scheme.`);
-      toast('Product type added.');
-    } catch (error) { adminMessage(error.message, true); }
+    renderEmptyPackScheme();
   }
 
   function renderReport() {
@@ -2360,10 +2334,7 @@
     const isCheque = method === 'CHEQUE';
     const isVoucher = method === 'VOUCHERS';
     const isBankTransfer = method === 'BANK_TRANSFER' || method === 'BANK_TRANSFER_HDFC' || method === 'BANK_TRANSFER_UNION';
-    // Only treat this as the itemized flow when the entry block is actually
-    // showing — if the rates fetch failed, togglePaymentMethodFields() falls
-    // back to a plain typed amount for EMPTY_PACKETS too (see there).
-    const isEmptyPackets = method === 'EMPTY_PACKETS' && !$('payment-empty-packs-field').hidden;
+    const isEmptyPackets = method === 'EMPTY_PACKETS';
     const isUpi = method === 'UPI';
     if (isCommissionMethod(method)) return submitCommission(method);
     let amount = Number($('payment-amount').value);
@@ -2413,13 +2384,12 @@
       amount = roundMoney(transfers.reduce((sum, t) => sum + t.amount, 0));
       transferDetails = transfers.map((t) => `#${t.reference}${t.date ? ` (${formatDdMmYy(t.date)})` : ''} ${currency(t.amount)}`).join('; ');
     } else if (isEmptyPackets) {
-      const rows = Array.from(document.querySelectorAll('#payment-empty-packs-list .empty-pack-qty-input'));
-      const lines = rows
-        .map((input) => ({ typeId: Number(input.dataset.typeId), qty: Math.floor(Number(input.value || 0)), rate: Number(input.dataset.rate || 0) }))
-        .filter((l) => l.qty > 0);
-      if (!lines.length) return toast('Enter at least one packet quantity greater than zero.', 'error');
-      emptyPacksPayload = lines.map((l) => ({ typeId: l.typeId, qty: l.qty }));
-      amount = roundMoney(lines.reduce((sum, l) => sum + l.qty * l.rate, 0));
+      const lines = commissionLines().filter((l) => l.rateId || l.packets);
+      if (!lines.length || lines.some((l) => !l.rateId || !Number.isInteger(l.packets) || l.packets < 1)) {
+        return toast('Choose a product and packets on every line.', 'error');
+      }
+      emptyPacksPayload = lines.map((l) => ({ typeId: l.rateId, qty: l.packets }));
+      amount = roundMoney(lines.reduce((sum, l) => sum + roundMoney(l.packets * l.rate), 0));
     }
     if (!Number.isFinite(amount) || amount <= 0) return toast('Enter a payment amount greater than zero.', 'error');
     const dateIso = $('payment-date').value || todayIso();
@@ -3585,12 +3555,11 @@
     $('payment-cheques-list').innerHTML = '';
     $('payment-vouchers-list').innerHTML = '';
     $('payment-transfers-list').innerHTML = '';
-    $('payment-empty-packs-list').innerHTML = '';
     $('payment-commission-list').innerHTML = '';
     state.commissionRates = [];
     // Refetch rates fresh each time the modal opens, rather than carrying a
     // stale cache (or a stale failure) across separate payment entries.
-    state.emptyPackRates = undefined;
+    state.packRates = [];
     $('payment-method-claims').hidden = state.role !== 'Admin';
     togglePaymentMethodFields();
     setHidden('payment-modal', false);
@@ -3600,30 +3569,42 @@
 
   // ---- Set commission and discount ----------------------------------------
   const isCommissionMethod = (method) => method === 'COMMISSION' || method === 'DISCOUNT';
+  // These three are entered as product + packets rows.
+  const isRowMethod = (method) => isCommissionMethod(method) || method === 'EMPTY_PACKETS';
 
   async function showCommissionRows(method) {
     const discount = method === 'DISCOUNT';
-    $('payment-commission-title').textContent = discount ? 'Discount' : 'Set commission';
-    $('payment-commission-hint').textContent = discount
-      ? (state.role === 'Admin' ? '' : 'The payment is reduced only after Admin approves. Do not repeat a discount already given by a scheme price.')
+    const packs = method === 'EMPTY_PACKETS';
+    $('payment-commission-title').textContent = packs ? 'Empty packets collected' : (discount ? 'Discount' : 'Set commission');
+    $('payment-commission-hint').textContent = discount && state.role !== 'Admin'
+      ? 'The payment is reduced only after Admin approves. Do not repeat a discount already given by a scheme price.'
       : '';
     $('payment-commission-list').innerHTML = '';
     updateCommissionTotal();
-    if (!state.commissionRates.length) {
-      try { state.commissionRates = await request('/api/commissions/rates'); }
-      catch (error) { return toast(error.message, 'error'); }
-    }
+    try {
+      if (packs && !state.packRates.length) state.packRates = (await request('/api/empty-packs/rates')).types;
+      if (!packs && !state.commissionRates.length) state.commissionRates = await request('/api/commissions/rates');
+    } catch (error) { return toast(error.message, 'error'); }
     // The method may have been changed while the rates were loading.
-    if ($('payment-method').value === method && !$('payment-commission-list').children.length) addCommissionRow();
+    if ($('payment-method').value !== method || $('payment-commission-list').children.length) return;
+    if (packs && !state.packRates.length) {
+      $('payment-commission-hint').textContent = 'No product has the empty packet scheme switched on. Admin can switch it on under Empty pack scheme.';
+      return;
+    }
+    addCommissionRow();
   }
 
   function addCommissionRow() {
-    const discount = $('payment-method').value === 'DISCOUNT';
-    const rates = state.commissionRates.filter((r) => discount || Number(r.rate) > 0);
+    const method = $('payment-method').value;
+    const discount = method === 'DISCOUNT';
+    const rates = method === 'EMPTY_PACKETS'
+      ? state.packRates
+      : state.commissionRates.filter((r) => discount || Number(r.rate) > 0);
+    if (!rates.length) return;
     const row = document.createElement('div');
     row.className = 'transfer-row commission-row';
     row.innerHTML = `
-      <label class="transfer-field"><span>Product</span><select class="commission-product"><option value="">Choose…</option>${rates.map((r) => `<option value="${escapeHtml(r.id)}" data-rate="${Number(r.rate)}">${escapeHtml(r.name)}</option>`).join('')}</select></label>
+      <label class="transfer-field"><span>Product</span><select class="commission-product"><option value="">Choose…</option>${rates.map((r) => `<option value="${escapeHtml(r.id)}" data-rate="${Number(r.rate || 0)}">${escapeHtml(r.name)}</option>`).join('')}</select></label>
       <label class="transfer-field"><span>Packets</span><input type="number" class="commission-packets" min="1" step="1" inputmode="numeric" /></label>
       <label class="transfer-field"><span>${discount ? '₹ less a packet' : '₹ a packet'}</span><input type="number" class="commission-rate" min="0.01" step="0.01" ${discount ? '' : 'readonly tabindex="-1"'} /></label>
       <button type="button" class="transfer-row-delete" aria-label="Remove product"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14m-9 4v6m4-6v6M9 7V4h6v3m-8 0 1 13h8l1-13"/></svg></button>`;
@@ -3642,7 +3623,7 @@
   function updateCommissionTotal() {
     const total = roundMoney(commissionLines().reduce((sum, l) => sum + roundMoney((l.packets || 0) * (l.rate || 0)), 0));
     $('payment-commission-total').textContent = currency(total);
-    if (isCommissionMethod($('payment-method').value)) $('payment-amount').value = total > 0 ? total.toFixed(2) : '';
+    if (isRowMethod($('payment-method').value)) $('payment-amount').value = total > 0 ? total.toFixed(2) : '';
   }
 
   async function submitCommission(method) {
@@ -3710,7 +3691,7 @@
       const rates = await request('/api/commissions/rates');
       $('pr-rates-body').innerHTML = rates.map((r) => `<tr>
         <td>${escapeHtml(r.name)}</td>
-        <td><div class="inline-rate"><span>₹</span><input class="admin-number-input" type="number" min="0" step="0.01" value="${Number(r.rate)}" data-rate-input="${escapeHtml(r.id)}" aria-label="Commission for ${escapeHtml(r.name)}" /></div></td>
+        <td><div class="inline-rate"><span>₹</span><input class="admin-number-input" type="number" min="0" step="0.01" value="${r.rate === null ? '' : Number(r.rate)}" data-rate-input="${escapeHtml(r.id)}" aria-label="Commission for ${escapeHtml(r.name)}" /></div></td>
         <td><button class="button button-quiet compact-button" type="button" data-save-rate="${escapeHtml(r.id)}">Save</button></td>
       </tr>`).join('');
     } catch (error) { adminMessage(error.message, true); }
@@ -3718,9 +3699,9 @@
 
   async function saveCommissionRate(id) {
     const raw = document.querySelector(`[data-rate-input="${CSS.escape(id)}"]`).value;
-    if (raw === '' || !(Number(raw) >= 0)) return adminMessage('Enter a rate of zero or more.', true);
+    if (raw !== '' && !(Number(raw) >= 0)) return adminMessage('Enter a rate of zero or more, or leave it blank.', true);
     try {
-      await request(`/api/commissions/rates/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ rate: Number(raw) }) });
+      await request(`/api/commissions/rates/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ rate: raw === '' ? '' : Number(raw) }) });
       adminMessage('Commission rate saved.');
     } catch (error) { adminMessage(error.message, true); }
   }
@@ -3806,53 +3787,6 @@
     }
   }
 
-  // Empty packets collected: fetch today's per-product rates, show a packets
-  // entry row per product, and derive the amount — same read-only-total
-  // pattern as cheques, below. Cached per modal-open in state.emptyPackRates
-  // (undefined = not yet tried, null = tried and failed/empty, array = ok)
-  // so flipping the method dropdown back and forth doesn't refetch each time.
-  async function loadEmptyPackRatesForModal() {
-    if (state.emptyPackRates !== undefined) return state.emptyPackRates;
-    try {
-      const payload = await request('/api/empty-packs/rates');
-      const types = Array.isArray(payload?.types) ? payload.types : [];
-      state.emptyPackRates = types.length ? types : null;
-    } catch (_) {
-      state.emptyPackRates = null;
-    }
-    return state.emptyPackRates;
-  }
-
-  function renderEmptyPackEntryRows(types) {
-    $('payment-empty-packs-list').innerHTML = types.map((t) => `
-      <tr>
-        <td>${escapeHtml(t.name)}</td>
-        <td class="stock-quiet">${currency(t.rate)}</td>
-        <td><div class="inline-rate"><input type="number" class="admin-number-input empty-pack-qty-input" data-type-id="${escapeHtml(t.id)}" data-rate="${t.rate}" min="0" step="1" value="0" aria-label="Packets for ${escapeHtml(t.name)}" /></div></td>
-        <td class="price empty-pack-line-amount" data-type-id="${escapeHtml(t.id)}">${currency(0)}</td>
-      </tr>`).join('');
-  }
-
-  function updateEmptyPackTotal() {
-    const rows = Array.from(document.querySelectorAll('#payment-empty-packs-list .empty-pack-qty-input'));
-    let total = 0;
-    let packetTotal = 0;
-    let typeCount = 0;
-    rows.forEach((input) => {
-      const qty = Math.max(0, Math.floor(Number(input.value || 0)));
-      const rate = Number(input.dataset.rate || 0);
-      const lineAmount = roundMoney(qty * rate);
-      const cell = document.querySelector(`.empty-pack-line-amount[data-type-id="${CSS.escape(input.dataset.typeId)}"]`);
-      if (cell) cell.textContent = currency(lineAmount);
-      if (qty > 0) { packetTotal += qty; typeCount += 1; total += lineAmount; }
-    });
-    total = roundMoney(total);
-    $('payment-empty-packs-packet-count').textContent = integer(packetTotal);
-    $('payment-empty-packs-type-count').textContent = integer(typeCount);
-    $('payment-empty-packs-total').textContent = currency(total);
-    if ($('payment-method').value === 'EMPTY_PACKETS') $('payment-amount').value = total > 0 ? total.toFixed(2) : '';
-  }
-
   // Cheque and empty-packets payments both collect their amount from rows
   // below rather than a single typed figure, so the Amount field becomes a
   // read-only running total for either one.
@@ -3861,17 +3795,15 @@
     const isCheque = method === 'CHEQUE';
     const isVoucher = method === 'VOUCHERS';
     const isBankTransfer = method === 'BANK_TRANSFER' || method === 'BANK_TRANSFER_HDFC' || method === 'BANK_TRANSFER_UNION';
-    const isEmptyPackets = method === 'EMPTY_PACKETS';
     const isUpi = method === 'UPI';
     const wasCheque = !$('payment-cheques-field').hidden;
     const wasVoucher = !$('payment-vouchers-field').hidden;
     const wasBankTransfer = !$('payment-transfers-field').hidden;
-    const wasEmptyPackets = !$('payment-empty-packs-field').hidden;
-    const isCommission = isCommissionMethod(method);
+    const isCommission = isRowMethod(method);
     const wasCommission = !$('payment-commission-field').hidden;
     setHidden('payment-commission-field', !isCommission);
     // These are dated when saved (or approved), so there is no date to pick.
-    $('payment-date').closest('.form-field').hidden = isCommission;
+    $('payment-date').closest('.form-field').hidden = isCommissionMethod(method);
     $('submit-payment').textContent = method === 'DISCOUNT' && state.role !== 'Admin' ? 'Send for approval' : 'Save payment';
     setHidden('payment-upi-name-field', !isUpi);
     if (!isUpi) $('payment-upi-name').value = '';
@@ -3880,7 +3812,6 @@
     setHidden('payment-transfers-field', !isBankTransfer);
     if (isCommission) {
       $('payment-amount').readOnly = true;
-      setHidden('payment-empty-packs-field', true);
       $('payment-modal').querySelector('.modal').classList.toggle('modal-wide', true);
       await showCommissionRows(method);
       return;
@@ -3888,7 +3819,6 @@
     if (wasCommission) $('payment-amount').value = '';
     if (isCheque) {
       $('payment-amount').readOnly = true;
-      setHidden('payment-empty-packs-field', true);
       $('payment-modal').querySelector('.modal').classList.toggle('modal-wide', true);
       if (!$('payment-cheques-list').children.length) addChequeRow();
       updateChequeTotal();
@@ -3896,7 +3826,6 @@
     }
     if (isVoucher) {
       $('payment-amount').readOnly = true;
-      setHidden('payment-empty-packs-field', true);
       $('payment-modal').querySelector('.modal').classList.toggle('modal-wide', true);
       if (!$('payment-vouchers-list').children.length) addVoucherRow();
       updateVoucherTotal();
@@ -3904,34 +3833,14 @@
     }
     if (isBankTransfer) {
       $('payment-amount').readOnly = true;
-      setHidden('payment-empty-packs-field', true);
       $('payment-modal').querySelector('.modal').classList.toggle('modal-wide', true);
       if (!$('payment-transfers-list').children.length) addTransferRow();
       updateTransferTotal();
       return;
     }
-    if (isEmptyPackets) {
-      const types = await loadEmptyPackRatesForModal();
-      if (types && types.length) {
-        setHidden('payment-empty-packs-field', false);
-        $('payment-amount').readOnly = true;
-        $('payment-modal').querySelector('.modal').classList.toggle('modal-wide', true);
-        renderEmptyPackEntryRows(types);
-        updateEmptyPackTotal();
-      } else {
-        // Rates failed to load (or none are active) — fall back to a plain
-        // typed amount so collections are never blocked by this feature.
-        setHidden('payment-empty-packs-field', true);
-        $('payment-amount').readOnly = false;
-        $('payment-modal').querySelector('.modal').classList.toggle('modal-wide', false);
-        if (!wasEmptyPackets) toast('Could not load packet rates — enter the total amount directly instead.', 'error');
-      }
-      return;
-    }
-    setHidden('payment-empty-packs-field', true);
     $('payment-amount').readOnly = false;
     $('payment-modal').querySelector('.modal').classList.toggle('modal-wide', false);
-    if (wasCheque || wasVoucher || wasBankTransfer || wasEmptyPackets) $('payment-amount').value = ''; // clear the derived total, not a user-typed figure
+    if (wasCheque || wasVoucher || wasBankTransfer) $('payment-amount').value = ''; // clear the derived total, not a user-typed figure
   }
 
   // ---- Auth / login gate --------------------------------------------------
@@ -4488,8 +4397,8 @@
     $('payment-commission-list').addEventListener('input', updateCommissionTotal);
     $('payment-commission-list').addEventListener('change', (event) => {
       if (!event.target.matches('.commission-product')) return;
-      // A set commission takes its rate from the list; a discount's is typed.
-      if ($('payment-method').value === 'COMMISSION') {
+      // Only a discount's rupees-less is typed; the others come from the list.
+      if ($('payment-method').value !== 'DISCOUNT') {
         event.target.closest('.commission-row').querySelector('.commission-rate').value = event.target.selectedOptions[0]?.dataset.rate || '';
       }
       updateCommissionTotal();
@@ -4587,7 +4496,9 @@
     $('eps-types-body').addEventListener('change', (event) => {
       if (event.target.matches('.eps-toggle')) toggleEmptyPackType(event.target.dataset.typeId, event.target.checked);
     });
-    $('eps-add-type-form').addEventListener('submit', addEmptyPackType);
+    $('eps-old-body').addEventListener('change', (event) => {
+      if (event.target.matches('.eps-move')) moveEmptyPackOldName(event.target.dataset.typeId, event.target.value);
+    });
     $('download-backup').addEventListener('click', downloadBackup);
     $('settle-download-csv').addEventListener('click', downloadSettlementCsv);
     $('settle-download-snapshot').addEventListener('click', downloadSettlementSnapshot);
@@ -4635,12 +4546,11 @@
       if (event.target.matches('.cheque-amount')) updateChequeTotal();
       if (event.target.matches('.voucher-amount')) updateVoucherTotal();
       if (event.target.matches('.transfer-amount')) updateTransferTotal();
-      if (event.target.matches('.empty-pack-qty-input')) updateEmptyPackTotal();
     });
     // Number inputs change value on mouse-wheel scroll while focused; blur on scroll so
     // scrolling the page over these fields doesn't silently edit load-in/closing quantities.
     document.addEventListener('wheel', (event) => {
-      if (document.activeElement === event.target && event.target.matches('.load-input, .closing-input, .empty-pack-qty-input, .eps-rate-input')) {
+      if (document.activeElement === event.target && event.target.matches('.load-input, .closing-input, .eps-rate-input')) {
         event.target.blur();
       }
     }, { passive: true });
@@ -4679,8 +4589,6 @@
       if (purchaseDeleteButton) deletePurchase(purchaseDeleteButton.dataset.deletePurchase);
       const epsRateSaveButton = event.target.closest('[data-type-id].eps-rate-save');
       if (epsRateSaveButton) saveEmptyPackSingleRate(epsRateSaveButton.dataset.typeId);
-      const epsTypeDeleteButton = event.target.closest('[data-delete-empty-pack-type]');
-      if (epsTypeDeleteButton) deleteEmptyPackType(epsTypeDeleteButton.dataset.deleteEmptyPackType);
       const settleCard = event.target.closest('[data-settle-idx]');
       if (settleCard) { state.selectedSettlementIdx = Number(settleCard.dataset.settleIdx); renderSettlement(); }
       const pageBtn = event.target.closest('[data-page-target]');

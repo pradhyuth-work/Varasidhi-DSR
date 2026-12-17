@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { database, withTransaction } from "./database.js";
 import { teamRouter, portalAdminRouter } from "./team-access.js";
 import { ensureSchemes } from "./schemes.js";
+import { ensureEmptyPackSkus, syncSkuTypes, copyRates } from "./emptypacks.js";
 import { commissionRouter, openDiscounts, ensureCommissions, COMMISSION_METHODS } from "./commissions.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -615,6 +616,7 @@ const PRODUCT_COLUMNS =
 app.use(["/api/products", "/api/schemes"], async (_req, res, next) => {
   try {
     await ensureSchemes(applyProductPriceUpdate);
+    await ensureEmptyPackSkus(); // product ids are linked from the empty pack scheme
     next();
   } catch (error) {
     console.error("Failed to prepare product schemes", error);
@@ -765,6 +767,10 @@ app.get("/api/products", async (_req, res) => {
 // the parent PK moves; the constraints are validated at COMMIT.
 const PRODUCT_CHILD_TABLES = ["dsr_items", "purchases", "stock_returns", "stock_adjustments", "dispatches"];
 
+// Renumbering also carries the empty pack link. It is not in the list above
+// because deleting a product must keep that row and its collection history.
+const PRODUCT_ID_TABLES = [...PRODUCT_CHILD_TABLES, "empty_pack_types"];
+
 // Make room at startId by shifting that product and everything after it up by
 // one, carrying all child rows along.
 //
@@ -776,11 +782,11 @@ const PRODUCT_CHILD_TABLES = ["dsr_items", "purchases", "stock_returns", "stock_
 async function shiftProductIdsFrom(tx, startId) {
   const { max } = await tx.get("SELECT COALESCE(MAX(id), 0) AS max FROM products");
   const park = Number(max) + 1000;
-  for (const table of PRODUCT_CHILD_TABLES) {
+  for (const table of PRODUCT_ID_TABLES) {
     await tx.run(`UPDATE ${table} SET product_id = product_id + ? WHERE product_id >= ?`, [park, startId]);
   }
   await tx.run("UPDATE products SET id = id + ? WHERE id >= ?", [park, startId]);
-  for (const table of PRODUCT_CHILD_TABLES) {
+  for (const table of PRODUCT_ID_TABLES) {
     await tx.run(`UPDATE ${table} SET product_id = product_id - ? + 1 WHERE product_id > ?`, [park, park]);
   }
   await tx.run("UPDATE products SET id = id - ? + 1 WHERE id > ?", [park, park]);
@@ -889,7 +895,7 @@ app.patch("/api/products/:id/product-id", async (req, res) => {
     await withTransaction(async (tx) => {
       // Every child table must be repointed. Missing one leaves an orphan whose
       // deferred FK fails at COMMIT and aborts the whole change.
-      for (const table of PRODUCT_CHILD_TABLES) {
+      for (const table of PRODUCT_ID_TABLES) {
         await tx.run(`UPDATE ${table} SET product_id = ? WHERE product_id = ?`, [newId, oldId]);
       }
       await tx.run("UPDATE products SET id = ? WHERE id = ?", [newId, oldId]);
@@ -1453,28 +1459,9 @@ app.post("/api/dsr/load-in/correct", async (req, res) => {
 // shapes and the design notes above empty_pack_types there.
 // ---------------------------------------------------------------------------
 
-// The on/off switch column. Added on first use, so deploying needs no manual
-// schema step. Looked up first: ALTER TABLE locks the table even as a no-op.
-let emptyPackSwitchReady = null;
-function ensureEmptyPackSwitch() {
-  emptyPackSwitchReady ||= (async () => {
-    const found = await database.get(
-      `SELECT 1 FROM information_schema.columns
-        WHERE table_schema = current_schema() AND table_name = 'empty_pack_types' AND column_name = 'enabled'`,
-    );
-    if (!found) {
-      await database.exec("ALTER TABLE empty_pack_types ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true");
-    }
-  })().catch((error) => {
-    emptyPackSwitchReady = null; // try again on the next request
-    throw error;
-  });
-  return emptyPackSwitchReady;
-}
-
 app.use("/api/empty-packs", async (_req, res, next) => {
   try {
-    await ensureEmptyPackSwitch();
+    await ensureEmptyPackSkus();
     next();
   } catch (error) {
     console.error("Failed to prepare empty pack switches", error);
@@ -1482,28 +1469,33 @@ app.use("/api/empty-packs", async (_req, res, next) => {
   }
 });
 
-// For each type, the latest rate row with valid_from <= asOfDate (if any).
-// A type with no rate row yet on or before that date is omitted entirely; a
-// type whose latest rate is 0 is included (callers filter that out when it
-// means "stopped accepting", but the Admin scheme view wants to see it).
+// For each product, the latest rate row with valid_from <= asOfDate (if any).
+// A product with no rate row yet on or before that date is omitted entirely; one
+// whose latest rate is 0 is included (callers filter that out when it means
+// "stopped accepting", but the Admin scheme view wants to see it).
 async function emptyPackRatesAsOf(asOfDate) {
-  await ensureEmptyPackSwitch();
+  await ensureEmptyPackSkus();
+  await syncSkuTypes();
   return database.all(
-    `SELECT t.id, t.name, t.grp, t.sort_order, t.enabled, r.rate, r.valid_from
+    `SELECT t.id, p.name, t.enabled, r.rate, r.valid_from
        FROM empty_pack_types t
+       JOIN products p ON p.id = t.product_id
        JOIN LATERAL (
          SELECT rate, valid_from FROM empty_pack_rates
           WHERE type_id = t.id AND valid_from <= ?
           ORDER BY valid_from DESC LIMIT 1
        ) r ON true
-      ORDER BY t.sort_order, t.name, t.id`,
+      ORDER BY p.id`,
     [asOfDate],
   );
 }
 
 async function buildEmptyPackSchemePayload() {
+  await ensureEmptyPackSkus();
+  await syncSkuTypes();
   const types = await database.all(
-    "SELECT id, name, grp, sort_order, enabled FROM empty_pack_types ORDER BY sort_order, name, id",
+    `SELECT t.id, p.name, t.enabled FROM empty_pack_types t
+       JOIN products p ON p.id = t.product_id ORDER BY p.id`,
   );
   const rateRows = await database.all(
     "SELECT type_id, rate, valid_from FROM empty_pack_rates ORDER BY type_id, valid_from",
@@ -1515,23 +1507,40 @@ async function buildEmptyPackSchemePayload() {
   }
   const currentRows = await emptyPackRatesAsOf(today());
   const currentByType = new Map(currentRows.map((r) => [Number(r.id), Number(r.rate)]));
+  // Names that are not products but have packets collected under them.
+  const oldNames = await database.all(
+    `SELECT t.id, t.name, t.moved_to, SUM(ei.qty)::int AS packets
+       FROM empty_pack_types t JOIN empty_pack_items ei ON ei.type_id = t.id
+      WHERE t.product_id IS NULL
+      GROUP BY t.id, t.name, t.moved_to, t.sort_order ORDER BY t.sort_order, t.name`,
+  );
   return {
     types: types.map((t) => ({
       id: t.id,
       name: t.name,
-      grp: t.grp,
       enabled: t.enabled,
       currentRate: currentByType.has(Number(t.id)) ? currentByType.get(Number(t.id)) : null,
       history: historyByType.get(t.id) || [],
     })),
+    oldNames,
   };
 }
+
+// Packet lines as reports name them: an old family name moved to a product is
+// reported under that product.
+const PACK_ITEM_SELECT = `SELECT ei.payment_id, COALESCE(m.id, t.id) AS type_id,
+       COALESCE(p.name, m.name, t.name) AS type_name, ei.qty, ei.rate, ei.amount
+  FROM empty_pack_items ei
+  JOIN empty_pack_types t ON t.id = ei.type_id
+  LEFT JOIN empty_pack_types m ON m.id = t.moved_to
+  LEFT JOIN products p ON p.id = COALESCE(m.product_id, t.product_id)`;
 
 // Shared by the JSON and CSV empty-packs summary routes. `unitemised` covers
 // pre-feature / fallback lump-sum EMPTY_PACKETS payments that have no
 // empty_pack_items lines, so the reported value still reconciles with the
 // Payments & balances total for the same range.
 async function buildEmptyPacksReport(from, to, profileId) {
+  await ensureEmptyPackSkus();
   const paymentRows = await database.all(
     `SELECT p.id, p.dsr_id, p.amount, pr.id AS buyer_id, pr.name AS buyer_name
        FROM payments p
@@ -1546,14 +1555,7 @@ async function buildEmptyPacksReport(from, to, profileId) {
 
   const paymentIds = paymentRows.map((p) => p.id);
   const itemRows = paymentIds.length
-    ? await database.all(
-        `SELECT ei.payment_id, ei.type_id, t.name AS type_name, ei.qty, ei.rate, ei.amount
-           FROM empty_pack_items ei
-           JOIN empty_pack_types t ON t.id = ei.type_id
-          WHERE ei.payment_id = ANY(?::int[])
-          ORDER BY t.sort_order, t.name`,
-        [paymentIds],
-      )
+    ? await database.all(`${PACK_ITEM_SELECT} WHERE ei.payment_id = ANY(?::int[]) ORDER BY type_name`, [paymentIds])
     : [];
 
   const itemizedPaymentIds = new Set(itemRows.map((i) => i.payment_id));
@@ -1724,82 +1726,50 @@ app.post("/api/empty-packs/scheme", async (req, res) => {
   }
 });
 
-app.post("/api/empty-packs/types", async (req, res) => {
-  if (!isAdmin(req)) return fail(res, 403, "Only Admin can add a new packet type.");
-  const name = String(req.body?.name || "").trim();
-  const grp = String(req.body?.grp || "").trim();
-  const rate = Number(req.body?.rate);
-  const validFrom = /^\d{4}-\d{2}-\d{2}$/.test(req.body?.validFrom) ? req.body.validFrom : today();
-  if (!name || name.length > 60) return fail(res, 400, "A product type name (up to 60 characters) is required.");
-  if (!Number.isFinite(rate) || rate < 0) return fail(res, 400, "A non-negative rate is required.");
-  try {
-    const actor = actorLabel(req);
-    await withTransaction(async (tx) => {
-      const { max } = await tx.get("SELECT COALESCE(MAX(sort_order), 0) AS max FROM empty_pack_types");
-      const created = await tx.run(
-        "INSERT INTO empty_pack_types (name, grp, sort_order, created_by) VALUES (?, ?, ?, ?)",
-        [name, grp, Number(max) + 10, actor],
-      );
-      await tx.run(
-        "INSERT INTO empty_pack_rates (type_id, rate, valid_from, created_by) VALUES (?, ?, ?, ?)",
-        [created.id, roundMoney(rate), validFrom, actor],
-      );
-    });
-    res.status(201).json(await buildEmptyPackSchemePayload());
-  } catch (error) {
-    if (error?.code === "23505") return fail(res, 409, "A product type with that name already exists.");
-    console.error("Failed to add empty pack type", error);
-    fail(res, 500, "Unable to add the product type.");
-  }
-});
-
-// Switch a packet type on or off. Off only hides it from new collections; its
-// rates, scheduled rates and past records are untouched.
+// Switch a product's empty pack scheme on or off. Off only hides it from new
+// collections; its rates, scheduled rates and past records are untouched.
 app.patch("/api/empty-packs/types/:id", async (req, res) => {
-  if (!isAdmin(req)) return fail(res, 403, "Only Admin can switch a packet type.");
+  if (!isAdmin(req)) return fail(res, 403, "Only Admin can switch the scheme.");
   const typeId = positiveInteger(req.params.id);
-  if (typeId === null || typeId < 1) return fail(res, 400, "Invalid product type id.");
+  if (typeId === null || typeId < 1) return fail(res, 400, "Invalid product id.");
   if (typeof req.body?.enabled !== "boolean") return fail(res, 400, "Choose on or off.");
   try {
-    const updated = await database.run("UPDATE empty_pack_types SET enabled = ? WHERE id = ?", [req.body.enabled, typeId]);
-    if (!updated.changes) return fail(res, 404, "Product type not found.");
+    if (req.body.enabled) {
+      const priced = await database.get("SELECT 1 FROM empty_pack_rates WHERE type_id = ? AND rate > 0", [typeId]);
+      if (!priced) return fail(res, 400, "Enter a rate for this product first.");
+    }
+    const updated = await database.run("UPDATE empty_pack_types SET enabled = ? WHERE id = ? AND product_id IS NOT NULL", [req.body.enabled, typeId]);
+    if (!updated.changes) return fail(res, 404, "Product not found.");
     res.json(await buildEmptyPackSchemePayload());
   } catch (error) {
-    console.error("Failed to switch empty pack type", error);
-    fail(res, 500, "Unable to switch the product type.");
+    console.error("Failed to switch empty pack scheme", error);
+    fail(res, 500, "Unable to switch the scheme.");
   }
 });
 
-// A packet type with collection history is never removed: deleting it only
-// switches it off, so every packet line and rate already recorded stays. There
-// is deliberately no force option. A type nobody has ever collected has no
-// records to protect and is removed outright.
-app.delete("/api/empty-packs/types/:id", async (req, res) => {
-  if (!isAdmin(req)) return fail(res, 403, "Only Admin can delete a packet type.");
-  const typeId = positiveInteger(req.params.id);
-  if (typeId === null || typeId < 1) return fail(res, 400, "Invalid product type id.");
+// Say which product an old name's past packets are reported under. Nothing
+// recorded is changed, so it can be moved again or cleared.
+app.patch("/api/empty-packs/types/:id/move", async (req, res) => {
+  if (!isAdmin(req)) return fail(res, 403, "Only Admin can move old entries.");
+  const oldId = positiveInteger(req.params.id);
+  const targetId = req.body?.typeId ? positiveInteger(req.body.typeId) : null;
+  if (!oldId) return fail(res, 400, "Invalid old name.");
   try {
-    const outcome = await withTransaction(async (tx) => {
-      // Row lock: a payment being saved for this type waits for this to finish.
-      const type = await tx.get("SELECT id FROM empty_pack_types WHERE id = ? FOR UPDATE", [typeId]);
-      if (!type) return "missing";
-      const history = await tx.get(
-        "SELECT COUNT(*) AS count FROM empty_pack_items WHERE type_id = ?",
-        [typeId],
-      );
-      if (Number(history?.count) === 0) {
-        await tx.run("DELETE FROM empty_pack_rates WHERE type_id = ?", [typeId]);
-        await tx.run("DELETE FROM empty_pack_types WHERE id = ?", [typeId]);
-        return "deleted";
+    const moved = await withTransaction(async (tx) => {
+      const old = await tx.get("SELECT id FROM empty_pack_types WHERE id = ? AND product_id IS NULL FOR UPDATE", [oldId]);
+      const target = targetId && await tx.get("SELECT id FROM empty_pack_types WHERE id = ? AND product_id IS NOT NULL", [targetId]);
+      if (!old || (targetId && !target)) return false;
+      if (target && !(await tx.get("SELECT 1 FROM empty_pack_rates WHERE type_id = ?", [targetId]))) {
+        await copyRates(tx, oldId, targetId);
       }
-      await tx.run("UPDATE empty_pack_types SET enabled = false WHERE id = ?", [typeId]);
-      return "stopped";
+      await tx.all("UPDATE empty_pack_types SET moved_to = ? WHERE id = ?", [targetId, oldId]);
+      return true;
     });
-    if (outcome === "missing") return fail(res, 404, "Product type not found.");
-    res.json({ outcome, ...(await buildEmptyPackSchemePayload()) });
+    if (!moved) return fail(res, 404, "Product or old name not found.");
+    res.json(await buildEmptyPackSchemePayload());
   } catch (error) {
-    console.error("Failed to delete empty pack type", error);
-    fail(res, 500, "Unable to delete the product type.");
+    console.error("Failed to move old empty pack entries", error);
+    fail(res, 500, "Unable to move the old entries.");
   }
 });
 
@@ -1819,6 +1789,10 @@ app.post("/api/payments", async (req, res) => {
   // These carry a worked-out amount, so a typed one is never accepted.
   if (COMMISSION_METHODS.includes(method)) {
     return fail(res, 400, "Enter commission and discount by product and packets.");
+  }
+
+  if (method === "EMPTY_PACKETS" && !emptyPacks) {
+    return fail(res, 400, "Enter empty packets by product.");
   }
 
   // Itemized empty-packets path: packets x current rate, computed and
@@ -1882,7 +1856,7 @@ app.post("/api/payments", async (req, res) => {
         const items = await tx.all(
           `SELECT ei.id, ei.type_id, t.name AS type_name, ei.qty, ei.rate, ei.amount
              FROM empty_pack_items ei JOIN empty_pack_types t ON t.id = ei.type_id
-            WHERE ei.payment_id = ? ORDER BY t.sort_order, t.name`,
+            WHERE ei.payment_id = ? ORDER BY ei.id`,
           [created.id],
         );
         return { payment, items };
@@ -1896,9 +1870,7 @@ app.post("/api/payments", async (req, res) => {
     }
   }
 
-  // Legacy / lump-sum path — unchanged. Covers every method other than
-  // EMPTY_PACKETS, and EMPTY_PACKETS itself when no emptyPacks lines are sent
-  // (older clients, or the UI's own fallback if the rates fetch fails).
+  // Typed-amount path, for every method except empty packets and commissions.
   const amount = positiveAmount(req.body?.amount);
   if (amount === null) {
     return fail(res, 400, "A payment method and a positive amount are required.");
@@ -2210,6 +2182,7 @@ app.get("/api/backup", async (req, res) => {
   if (!isAdmin(req)) return fail(res, 403, "Only Admin can download a database backup.");
   try {
     await ensureCommissions();
+    await ensureEmptyPackSkus();
     const tables = {};
     const rowCounts = {};
     for (const table of BACKUP_TABLES) {
@@ -2646,6 +2619,7 @@ app.get("/api/reports/payments", async (req, res) => {
     // recent payments on a long-open route invisible to any recent-date
     // filter; see the investigation that preceded this fix.
     await ensureCommissions();
+    await ensureEmptyPackSkus();
     const rows = await database.all(
       // to_char(...), not ::date — a native `date` value comes back from
       // node-pg as a JS Date (serialised with a timezone-shifted ISO string,
@@ -2665,6 +2639,20 @@ app.get("/api/reports/payments", async (req, res) => {
         ORDER BY (p.paid_at AT TIME ZONE 'Asia/Kolkata')::date DESC, p.paid_at ASC`,
       [from, to, profileId, profileId],
     );
+
+    // Empty packet entries name today's products, including ones collected
+    // under an old family name that has since been moved.
+    const packRows = rows.filter((row) => row.method === "EMPTY_PACKETS");
+    if (packRows.length) {
+      const items = await database.all(`${PACK_ITEM_SELECT} WHERE ei.payment_id = ANY(?::int[]) ORDER BY ei.id`, [packRows.map((r) => r.id)]);
+      for (const row of packRows) {
+        const own = items.filter((i) => i.payment_id === row.id);
+        if (!own.length) continue;
+        // The label is "date · note · product list"; only the list is redone.
+        const note = String(row.label_info || "").split(" · ").slice(0, -1);
+        row.label_info = [...note, own.map((i) => `${i.type_name} x${i.qty}`).join(", ")].join(" · ");
+      }
+    }
 
     // Group into days
     const dayMap = new Map();
