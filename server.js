@@ -1507,8 +1507,10 @@ async function buildEmptyPackSchemePayload() {
   }
   const currentRows = await emptyPackRatesAsOf(today());
   const currentByType = new Map(currentRows.map((r) => [Number(r.id), Number(r.rate)]));
-  // Names that are not products but have packets collected under them.
-  const oldNames = await database.all(
+  // Names that are not products but have packets collected under them. Admin
+  // maps them once and approves, and the list is not shown again.
+  const approved = await database.get("SELECT value FROM app_settings WHERE key = 'empty_pack_old_approved'");
+  const oldNames = approved ? [] : await database.all(
     `SELECT t.id, t.name, t.moved_to, SUM(ei.qty)::int AS packets
        FROM empty_pack_types t JOIN empty_pack_items ei ON ei.type_id = t.id
       WHERE t.product_id IS NULL
@@ -1747,6 +1749,20 @@ app.patch("/api/empty-packs/types/:id", async (req, res) => {
   }
 });
 
+app.post("/api/empty-packs/old-approve", async (req, res) => {
+  if (!isAdmin(req)) return fail(res, 403, "Only Admin can approve old entries.");
+  try {
+    await database.all(
+      "INSERT INTO app_settings (key, value) VALUES ('empty_pack_old_approved', ?) ON CONFLICT (key) DO NOTHING RETURNING key",
+      [actorLabel(req)],
+    );
+    res.json(await buildEmptyPackSchemePayload());
+  } catch (error) {
+    console.error("Failed to approve old empty pack entries", error);
+    fail(res, 500, "Unable to approve the old entries.");
+  }
+});
+
 // Say which product an old name's past packets are reported under. Nothing
 // recorded is changed, so it can be moved again or cleared.
 app.patch("/api/empty-packs/types/:id/move", async (req, res) => {
@@ -1773,7 +1789,7 @@ app.patch("/api/empty-packs/types/:id/move", async (req, res) => {
   }
 });
 
-app.use("/api/commissions", commissionRouter({ isAdmin, actorLabel, getOrCreateActiveSession }));
+app.use("/api/commissions", commissionRouter({ isAdmin, actorLabel }));
 
 app.post("/api/payments", async (req, res) => {
   const dsrId = positiveInteger(req.body?.dsrId);
@@ -1997,14 +2013,17 @@ app.post("/api/dsr/settle", async (req, res) => {
     );
     if (!session) return fail(res, 404, "DSR session not found.");
     if (session.status !== "IN_PROGRESS") return fail(res, 409, "This DSR is already settled.");
-    const paymentTotals = await database.get(
-      "SELECT COALESCE(SUM(amount), 0) AS total_payments FROM payments WHERE dsr_id = ?",
-      [dsrId],
-    );
-    const totalPayments = roundMoney(paymentTotals.total_payments);
-    const updatedBalance = roundMoney(session.prev_balance + session.total_sales - totalPayments);
     const actor = actorLabel(req);
     await withTransaction(async (tx) => {
+      // Payments are totalled with the route locked, so a discount approved at
+      // the same moment is either counted here or applied after settling.
+      await tx.get("SELECT id FROM dsr_sessions WHERE id = ? FOR UPDATE", [dsrId]);
+      const paymentTotals = await tx.get(
+        "SELECT COALESCE(SUM(amount), 0) AS total_payments FROM payments WHERE dsr_id = ?",
+        [dsrId],
+      );
+      const totalPayments = roundMoney(paymentTotals.total_payments);
+      const updatedBalance = roundMoney(session.prev_balance + session.total_sales - totalPayments);
       // Stamp the route with today's date at settle time, not whenever it was first
       // opened — a route can sit IN_PROGRESS across several real days (load-in and
       // payments trickling in) before it's actually settled, and the settlement
@@ -2078,7 +2097,12 @@ app.post("/api/dsr/reopen", async (req, res) => {
         "SELECT COUNT(*)::int AS count FROM payments WHERE dsr_id = ?",
         [nextSession.id],
       );
-      const untouched = paymentCount.count === 0 && nextItems.every(
+      await ensureCommissions();
+      const waitingCount = await database.get(
+        "SELECT COUNT(*)::int AS count FROM commission_entries WHERE dsr_id = ? AND status = 'WAITING'",
+        [nextSession.id],
+      );
+      const untouched = paymentCount.count === 0 && waitingCount.count === 0 && nextItems.every(
         (item) => Number(item.loaded_stock) === 0
           && Number(item.qty_sold) === 0
           && Number(item.closing_stock) === Number(item.opening_stock),

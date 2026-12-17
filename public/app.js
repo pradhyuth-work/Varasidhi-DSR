@@ -50,6 +50,7 @@
     paymentsReportLoading: false,
     paymentsReportPage: 0,
     prView: 'all',
+    epView: 'scheme',
     packRates: [],
     emptyPacksReportData: null,
     emptyPacksReportLoading: false,
@@ -399,18 +400,16 @@
   }
 
   // Which sidebar admin entry matches what is on screen right now. The admin tabs live inside
-  // the Admin Portal; the rail just gives direct links to them (Empty packets and Payments are
-  // two views of the same tab, told apart by state.prView).
+  // the Admin Portal; the rail just gives direct links to them.
   function currentAdminNavKey() {
     if (state.view !== 'admin') return null;
     switch (state.adminTab) {
       case 'dashboard': return 'admin-dashboard';
       case 'reports': return 'sales';
-      case 'payments-report': return state.prView === 'empty-packs' ? 'empty-packets' : 'payments';
+      case 'payments-report': return 'payments';
       case 'purchases': return 'inward';
       case 'profiles': return 'buyers';
       case 'masters': return 'products';
-      case 'empty-pack-scheme': return 'scheme';
       default: return null;
     }
   }
@@ -641,10 +640,16 @@
         panel.hidden = panel.dataset.prPanel !== state.prView;
       });
       renderPaymentsReport();
+      document.querySelectorAll('[data-ep-view]').forEach((tab) => {
+        tab.classList.toggle('active', tab.dataset.epView === state.epView);
+      });
+      document.querySelectorAll('[data-ep-panel]').forEach((panel) => {
+        panel.hidden = panel.dataset.epPanel !== state.epView;
+      });
       renderEmptyPacksReport();
+      renderEmptyPackScheme();
       renderWaiting();
     }
-    if (state.adminTab === 'empty-pack-scheme') { renderEmptyPackScheme(); }
     if (state.adminTab === 'dashboard') { renderAdminDashboard(); }
   }
 
@@ -1122,6 +1127,15 @@
       state.emptyPackSchemeData = await request(`/api/empty-packs/types/${encodeURIComponent(typeId)}/move`, adminOptions({ method: 'PATCH', body: JSON.stringify({ typeId: Number(targetId) || null }) }));
       state.emptyPacksReportData = null;
       adminMessage('Old entries updated.');
+    } catch (error) { adminMessage(error.message, true); }
+    renderEmptyPackScheme();
+  }
+
+  async function approveEmptyPackOldNames() {
+    if (!window.confirm('Approve these? This list will not be shown again. Old names you have not mapped stay under their old name in reports.')) return;
+    try {
+      state.emptyPackSchemeData = await request('/api/empty-packs/old-approve', adminOptions({ method: 'POST' }));
+      adminMessage('Old entries approved.');
     } catch (error) { adminMessage(error.message, true); }
     renderEmptyPackScheme();
   }
@@ -3679,7 +3693,13 @@
       await request(`/api/commissions/${encodeURIComponent(entry.id)}/${approve ? 'approve' : 'reject'}`, { method: 'POST' });
       adminMessage(approve ? 'Discount approved. Payment reduced.' : 'Discount rejected.');
       if (state.selectedBuyerId) hydratePayload(await request(`/api/dsr/active/${encodeURIComponent(state.selectedBuyerId)}`));
-      if (approve) loadPaymentsReport();
+      // An approval can change a settled route and the balances after it.
+      if (approve) {
+        state.settlementData = null;
+        const { profiles } = await request('/api/profiles');
+        if (Array.isArray(profiles)) state.profiles = profiles;
+        loadPaymentsReport();
+      }
       render();
     } catch (error) { adminMessage(error.message, true); }
     loadWaiting();
@@ -4368,8 +4388,6 @@
         if (!$('eprep-from').value) $('eprep-from').value = firstOfMonth();
         if (!$('eprep-to').value)   $('eprep-to').value   = todayIso();
         if (!state.emptyPacksReportData && !state.emptyPacksReportLoading) loadEmptyPacksReport();
-      }
-      if (tab.dataset.adminTab === 'empty-pack-scheme') {
         if (!state.emptyPackSchemeData && !state.emptyPackSchemeLoading) loadEmptyPackScheme();
       }
     }));
@@ -4393,6 +4411,13 @@
       renderAdmin();
       fadeIn($('admin-content'));
     }));
+    document.querySelectorAll('[data-ep-view]').forEach((tab) => tab.addEventListener('click', () => {
+      state.epView = tab.dataset.epView;
+      renderAdmin();
+      if (state.epView === 'summary' && !state.emptyPacksReportData && !state.emptyPacksReportLoading) loadEmptyPacksReport();
+      fadeIn($('admin-content'));
+    }));
+    $('eps-old-approve').addEventListener('click', approveEmptyPackOldNames);
     $('add-commission-row').addEventListener('click', addCommissionRow);
     $('payment-commission-list').addEventListener('input', updateCommissionTotal);
     $('payment-commission-list').addEventListener('change', (event) => {
