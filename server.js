@@ -6,6 +6,7 @@ import { database, withTransaction } from "./database.js";
 import { teamRouter, portalAdminRouter } from "./team-access.js";
 import { ensureSchemes } from "./schemes.js";
 import { ensureEmptyPackSkus, syncSkuTypes, copyRates } from "./emptypacks.js";
+import { ensureRateSheet } from "./ratesheet.js";
 import { commissionRouter, openDiscounts, ensureCommissions, COMMISSION_METHODS } from "./commissions.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1461,7 +1462,7 @@ app.post("/api/dsr/load-in/correct", async (req, res) => {
 
 app.use("/api/empty-packs", async (_req, res, next) => {
   try {
-    await ensureEmptyPackSkus();
+    await ensureRateSheet();
     next();
   } catch (error) {
     console.error("Failed to prepare empty pack switches", error);
@@ -1789,7 +1790,7 @@ app.patch("/api/empty-packs/types/:id/move", async (req, res) => {
   }
 });
 
-app.use("/api/commissions", commissionRouter({ isAdmin, actorLabel }));
+app.use("/api/commissions", commissionRouter({ prepare: ensureRateSheet, isAdmin, actorLabel }));
 
 app.post("/api/payments", async (req, res) => {
   const dsrId = positiveInteger(req.body?.dsrId);

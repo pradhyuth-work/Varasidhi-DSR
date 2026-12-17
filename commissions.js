@@ -207,21 +207,20 @@ async function listAllProducts() {
     listed.add(nameKey(name));
     await database.all("INSERT INTO commission_rates (name) VALUES (?) ON CONFLICT (name) DO NOTHING RETURNING id", [name]);
   }
-  // A blank row left behind by a renamed or deleted product is dropped.
-  const seeded = new Set(RATE_SEED.map(([name]) => nameKey(name)));
+  // A row for a name that is not a product (renamed, deleted or spelled
+  // differently) is dropped, so no product is listed twice.
   for (const row of rates) {
-    if (row.rate === null && !current.has(nameKey(row.name)) && !seeded.has(nameKey(row.name))) {
-      await database.all("DELETE FROM commission_rates WHERE id = ?", [row.id]);
-    }
+    if (!current.has(nameKey(row.name))) await database.all("DELETE FROM commission_rates WHERE id = ?", [row.id]);
   }
 }
 
-export function commissionRouter({ isAdmin, actorLabel }) {
+export function commissionRouter({ isAdmin, actorLabel, prepare }) {
   const router = express.Router();
   const fail = (res, status, error) => res.status(status).json({ error });
   const handle = (fallback, fn) => async (req, res) => {
     try {
       await ensureCommissions();
+      if (prepare) await prepare();
       await fn(req, res);
     } catch (error) {
       if (error instanceof Refused) return fail(res, error.status, error.message);
