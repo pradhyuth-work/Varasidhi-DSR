@@ -234,7 +234,9 @@ export function commissionRouter({ isAdmin, actorLabel, prepare }) {
 
   router.get("/rates", handle("Unable to load commission rates.", async (_req, res) => {
     await listAllProducts();
-    res.json(await database.all("SELECT id, name, rate FROM commission_rates ORDER BY id"));
+    const order = new Map((await database.all("SELECT id, name FROM products")).map((p) => [nameKey(p.name), p.id]));
+    const rates = await database.all("SELECT id, name, rate FROM commission_rates");
+    res.json(rates.sort((a, b) => order.get(nameKey(a.name)) - order.get(nameKey(b.name))));
   }));
 
   router.patch("/rates/:id", handle("Unable to save the rate.", async (req, res) => {

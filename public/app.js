@@ -658,14 +658,15 @@
   // for the admin view), so it needs no endpoint of its own. All interactivity
   // (search, sort, filters, expand rows, jump-to) is client-side.
   const dash = {
-    stockMetric: 'value', stockSort: 'high', stockQuery: '', stockHideZero: false, stockAll: false, stockOpen: null,
+    stockMetric: 'value', stockSort: 'id', stockQuery: '', stockHideZero: false, stockAll: false, stockOpen: null,
     balFilter: 'all', balSort: 'high', balQuery: '', balHidden: true, balAll: false, balOpen: null,
   };
   const DASH_LIMIT = 8;
 
   function dashSort(rows, mode, key) {
     const out = rows.slice();
-    if (mode === 'name') out.sort((a, b) => a.name.localeCompare(b.name));
+    if (mode === 'id') out.sort((a, b) => a.id - b.id);
+    else if (mode === 'name') out.sort((a, b) => a.name.localeCompare(b.name));
     else if (mode === 'low') out.sort((a, b) => a[key] - b[key] || a.name.localeCompare(b.name));
     else out.sort((a, b) => b[key] - a[key] || a.name.localeCompare(b.name));
     return out;
@@ -1038,8 +1039,7 @@
     if (!$('eps-valid-from').value) $('eps-valid-from').value = todayIso();
     const data = state.emptyPackSchemeData;
     if (!data) { $('eps-types-body').innerHTML = '<tr><td colspan="6">Loading…</td></tr>'; return; }
-    // Switched-on products first, then the rest in product order.
-    const types = [...data.types].sort((x, y) => Number(y.enabled) - Number(x.enabled));
+    const types = data.types;
     $('eps-types-body').innerHTML = types.map((t) => {
       const history = t.history.map((h) => `${dateLabel(h.valid_from)} → ${currency(h.rate)}`).join(' · ');
       return `<tr>

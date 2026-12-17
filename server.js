@@ -1532,7 +1532,7 @@ async function buildEmptyPackSchemePayload() {
 // Packet lines as reports name them: an old family name moved to a product is
 // reported under that product.
 const PACK_ITEM_SELECT = `SELECT ei.payment_id, COALESCE(m.id, t.id) AS type_id,
-       COALESCE(p.name, m.name, t.name) AS type_name, ei.qty, ei.rate, ei.amount
+       COALESCE(p.name, m.name, t.name) AS type_name, p.id AS product_id, ei.qty, ei.rate, ei.amount
   FROM empty_pack_items ei
   JOIN empty_pack_types t ON t.id = ei.type_id
   LEFT JOIN empty_pack_types m ON m.id = t.moved_to
@@ -1574,6 +1574,7 @@ async function buildEmptyPacksReport(from, to, profileId) {
       byTypeMap.set(item.type_id, {
         type_id: item.type_id,
         type: item.type_name,
+        productId: item.product_id,
         packets: 0,
         value: 0,
         minRate: Number(item.rate),
@@ -1586,7 +1587,9 @@ async function buildEmptyPacksReport(from, to, profileId) {
     entry.minRate = Math.min(entry.minRate, Number(item.rate));
     entry.maxRate = Math.max(entry.maxRate, Number(item.rate));
   }
-  const byType = [...byTypeMap.values()].sort((a, b) => a.type.localeCompare(b.type));
+  // Product id order; old names with no product go last.
+  const byType = [...byTypeMap.values()].sort((a, b) =>
+    (a.productId ?? Infinity) - (b.productId ?? Infinity) || a.type.localeCompare(b.type));
   const types = byType.map((t) => ({ id: t.type_id, name: t.type }));
 
   const paymentById = new Map(paymentRows.map((p) => [p.id, p]));
@@ -2387,7 +2390,7 @@ app.get("/api/reports/performance", async (req, res) => {
                 AND s.buyer_id = ?
            ) x ON x.product_id = p.id
           GROUP BY p.id, p.name
-          ORDER BY total_qty DESC, p.id`,
+          ORDER BY p.id`,
         [from, to, profileId],
       );
     } else {
@@ -2416,7 +2419,7 @@ app.get("/api/reports/performance", async (req, res) => {
            JOIN products p ON p.id = i.product_id
           WHERE i.qty_sold > 0
           GROUP BY s.buyer_id, p.id
-          ORDER BY s.buyer_id, total_qty DESC`,
+          ORDER BY s.buyer_id, p.id`,
         [from, to],
       );
       const productsByProfile = new Map();
@@ -2470,7 +2473,7 @@ app.get("/api/reports/profile-stock", async (req, res) => {
        )
        LEFT JOIN dsr_items i ON i.dsr_id = s.id
        LEFT JOIN products p  ON p.id = i.product_id
-       ORDER BY pr.name, p.name`,
+       ORDER BY pr.name, p.id`,
     );
 
     // Group by profile
