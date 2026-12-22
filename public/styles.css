@@ -436,6 +436,31 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .rp-days button.end { background: var(--teal); color: var(--paper); font-weight: 700; }
 .rp-hint { margin: 8px 0 0; color: var(--ink-muted); font-size: 11px; text-align: center; }
 
+/* Excel-style column filters (table-filters.js) */
+.xf-head { display: flex; align-items: center; gap: 5px; height: 100%; }
+.xf-head.xf-right { justify-content: flex-end; }
+.xf-btn { flex: 0 0 auto; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--ink-muted); cursor: pointer; }
+.xf-btn svg { width: 11px; height: 11px; }
+.xf-btn:hover { background: var(--surface-sunken); color: var(--ink); }
+.xf-btn.xf-active { color: var(--teal); }
+.xf-btn.xf-active svg { fill: var(--teal); }
+.xf-pop { position: fixed; z-index: 70; width: min(260px, calc(100vw - 16px)); max-height: min(360px, calc(100vh - 16px)); display: flex; flex-direction: column; padding: 10px; background: var(--paper-2); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow-lg); font: 12px var(--sans); }
+.xf-search { width: 100%; box-sizing: border-box; padding: 7px 9px; margin-bottom: 7px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--surface-sunken); color: var(--ink); font-size: 12px; }
+.xf-search:focus { outline: none; border-color: var(--teal); }
+.xf-list { overflow-y: auto; flex: 1 1 auto; min-height: 30px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 4px 0; margin-bottom: 8px; }
+.xf-item { display: flex; align-items: center; gap: 7px; padding: 5px 2px; border-radius: 4px; cursor: pointer; }
+.xf-item:hover { background: var(--surface-sunken); }
+.xf-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xf-item input[type="checkbox"] { flex: 0 0 auto; }
+.xf-all { font-weight: 700; }
+.xf-empty { margin: 6px 2px; color: var(--ink-muted); }
+.xf-actions { display: flex; justify-content: space-between; gap: 8px; }
+.xf-actions button { border: 1px solid var(--line-strong); border-radius: 5px; padding: 6px 12px; font-size: 11px; font-weight: 700; cursor: pointer; }
+.xf-clear { background: transparent; color: var(--ink-soft); }
+.xf-clear:hover { background: var(--surface-sunken); }
+.xf-ok { background: var(--teal); color: #fff; border-color: var(--teal); }
+.xf-ok:hover { background: #185b59; }
+
 /* Summary strip */
 .report-summary-strip {
   display: flex;

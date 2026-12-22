@@ -108,6 +108,66 @@
     return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
   };
   const initials = (name) => String(name || '—').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || '—';
+
+  // ---- Excel-style column filters (table-filters.js) ------------------------
+  // Tables that always render their whole dataset at once just get auto-attached
+  // below. Tables whose render function paginates a bigger array need the data
+  // fed in explicitly so filtering (and the unique-value lists) cover every page,
+  // not just the one currently on screen — those controllers are created here and
+  // used inside their render functions further down.
+  const AUTO_FILTER_TABLE_IDS = [
+    'products-body', 'profiles-body', 'report-products-body', 'report-buyer-body',
+    'perf-profiles-body', 'perf-single-body', 'inv-stock-body', 'pr-balances-body',
+    'pr-rates-body', 'eps-types-body', 'eps-old-body', 'eprep-bytype-body',
+  ];
+  function initAutoTableFilters() {
+    if (!window.TableFilters) return;
+    AUTO_FILTER_TABLE_IDS.forEach((id) => {
+      const body = $(id);
+      const table = body && body.closest('table');
+      if (table) window.TableFilters.auto(table);
+    });
+  }
+
+  const purchasesFilter = window.TableFilters && $('purchases-body')
+    ? window.TableFilters.attach($('purchases-body').closest('table'), [
+        null, (p) => dateLabel(p.created_at), (p) => p.product_name, (p) => `+${integer(p.qty_added)}`,
+        (p) => p.supplier_ref || '—', (p) => integer(p.warehouse_stock), null,
+      ])
+    : null;
+  const adjustmentsFilter = window.TableFilters && $('adjustments-body')
+    ? window.TableFilters.attach($('adjustments-body').closest('table'), [
+        (a) => `${dateLabel(a.created_at)} · ${timeLabel(a.created_at)}`, (a) => a.product_name || `Product ${a.product_id}`,
+        (a) => (a.mode === 'set' ? 'Set count' : 'Adjust ±'), (a) => `${integer(a.old_stock)} → ${integer(a.new_stock)}`,
+        (a) => { const d = Number(a.delta); return d > 0 ? `+${integer(d)}` : String(integer(d)); }, (a) => a.reason || '—',
+      ])
+    : null;
+  const balanceAdjustmentsFilter = window.TableFilters && $('balance-adjustments-body')
+    ? window.TableFilters.attach($('balance-adjustments-body').closest('table'), [
+        (a) => `${dateLabel(a.created_at)} · ${timeLabel(a.created_at)}`, (a) => a.profile_name || `Buyer ${a.profile_id}`,
+        (a) => (a.mode === 'set' ? 'Set balance' : 'Adjust ±'), (a) => `${currency(a.old_balance)} → ${currency(a.new_balance)}`,
+        (a) => { const d = Number(a.delta); return d > 0 ? `+${currency(d)}` : String(currency(d)); }, (a) => a.reason || '—',
+      ])
+    : null;
+  const invBillsFilter = window.TableFilters && $('inv-bills-body')
+    ? window.TableFilters.attach($('inv-bills-body').closest('table'), [
+        (b) => (b.entry_type === 'purchase' ? 'Purchase' : b.entry_type === 'return' ? 'Return' : 'Load-in'),
+        (b) => (b.entry_type === 'purchase' ? (b.ref || `#${b.id}`) : `${b.direction === 'out' ? 'To' : 'From'}: ${b.buyer_name}`),
+        (b) => dateLabel(b.created_at), (b) => b.product_name,
+        (b) => (b.direction === 'out' ? `−${integer(b.qty)}` : `+${integer(b.qty)}`),
+      ])
+    : null;
+  const paymentsReportFilter = window.TableFilters && $('pr-days-body')
+    ? window.TableFilters.attach($('pr-days-body').closest('table'), [
+        (p) => dateLabel(p.date), (p) => p.buyer_name, (p) => p.method, (p) => p.label_info || '—', (p) => p.created_by || '—', (p) => currency(p.amount),
+      ])
+    : null;
+  if (purchasesFilter) purchasesFilter.onChange(() => { state.purchasesPage = 0; renderAdmin(); });
+  if (adjustmentsFilter) adjustmentsFilter.onChange(() => { state.adjustmentsPage = 0; renderAdmin(); });
+  if (balanceAdjustmentsFilter) balanceAdjustmentsFilter.onChange(() => { state.balanceAdjustmentsPage = 0; renderAdmin(); });
+  if (invBillsFilter) invBillsFilter.onChange(() => { state.invBillsPage = 0; renderInventoryReport(); });
+  if (paymentsReportFilter) paymentsReportFilter.onChange(() => { state.paymentsReportPage = 0; renderPaymentsReport(); });
+
   // "Saved by X · date" / "Last edited by X · date" for the audit-trail line.
   // Records from before this feature shipped have no created_by/updated_by —
   // show nothing rather than a fabricated "Unknown" timestamp for those.
@@ -526,11 +586,12 @@
       : '<tr><td colspan="8">No buyer profiles found.</td></tr>';
     refreshPurchaseProductOptions();
     $('inventory-total-products').textContent = integer(state.products.length);
+    const purchasesFiltered = purchasesFilter ? purchasesFilter.setData(state.purchases) : state.purchases;
     const PURCHASE_PAGE_SIZE = 20;
-    const purchasesTotalPages = Math.max(1, Math.ceil(state.purchases.length / PURCHASE_PAGE_SIZE));
+    const purchasesTotalPages = Math.max(1, Math.ceil(purchasesFiltered.length / PURCHASE_PAGE_SIZE));
     state.purchasesPage = Math.min(state.purchasesPage, purchasesTotalPages - 1);
     const purchaseStart = state.purchasesPage * PURCHASE_PAGE_SIZE;
-    const purchasePage = state.purchases.slice(purchaseStart, purchaseStart + PURCHASE_PAGE_SIZE);
+    const purchasePage = purchasesFiltered.slice(purchaseStart, purchaseStart + PURCHASE_PAGE_SIZE);
     $('purchases-body').innerHTML = purchasePage.length
       ? purchasePage.map((purchase, index) => `<tr>
           <td class="stock-quiet">${purchaseStart + index + 1}</td>
@@ -541,7 +602,7 @@
           <td class="price">${integer(purchase.warehouse_stock)}</td>
           <td><button class="delete-profile" type="button" data-delete-purchase="${escapeHtml(purchase.id)}">Delete</button></td>
         </tr>`).join('')
-      : '<tr><td colspan="7">No purchases recorded yet.</td></tr>';
+      : `<tr><td colspan="7">${state.purchases.length ? 'No purchases match the current filter.' : 'No purchases recorded yet.'}</td></tr>`;
     $('purchases-pagination').innerHTML = purchasesTotalPages > 1
       ? `<div class="pagination-controls">
            <button class="page-btn" data-page-target="purchases" data-page-dir="-1" ${state.purchasesPage === 0 ? 'disabled' : ''}>← Prev</button>
@@ -550,11 +611,12 @@
          </div>`
       : '';
     if ($('adjustments-body')) {
+      const adjustmentsFiltered = adjustmentsFilter ? adjustmentsFilter.setData(state.adjustments) : state.adjustments;
       const ADJ_PAGE_SIZE = 20;
-      const adjTotalPages = Math.max(1, Math.ceil(state.adjustments.length / ADJ_PAGE_SIZE));
+      const adjTotalPages = Math.max(1, Math.ceil(adjustmentsFiltered.length / ADJ_PAGE_SIZE));
       state.adjustmentsPage = Math.min(state.adjustmentsPage, adjTotalPages - 1);
       const adjStart = state.adjustmentsPage * ADJ_PAGE_SIZE;
-      const adjPage = state.adjustments.slice(adjStart, adjStart + ADJ_PAGE_SIZE);
+      const adjPage = adjustmentsFiltered.slice(adjStart, adjStart + ADJ_PAGE_SIZE);
       $('adjustments-body').innerHTML = adjPage.length
         ? adjPage.map((a) => {
             const delta = Number(a.delta);
@@ -570,7 +632,7 @@
               <td class="stock-quiet">${escapeHtml(a.reason || '—')}</td>
             </tr>`;
           }).join('')
-        : '<tr><td colspan="6">No stock corrections recorded yet.</td></tr>';
+        : `<tr><td colspan="6">${state.adjustments.length ? 'No corrections match the current filter.' : 'No stock corrections recorded yet.'}</td></tr>`;
       $('adjustments-pagination').innerHTML = adjTotalPages > 1
         ? `<div class="pagination-controls">
              <button class="page-btn" data-page-target="adjustments" data-page-dir="-1" ${state.adjustmentsPage === 0 ? 'disabled' : ''}>← Prev</button>
@@ -580,11 +642,12 @@
         : '';
     }
     if ($('balance-adjustments-body')) {
+      const balanceAdjustmentsFiltered = balanceAdjustmentsFilter ? balanceAdjustmentsFilter.setData(state.balanceAdjustments) : state.balanceAdjustments;
       const BAL_PAGE_SIZE = 20;
-      const balTotalPages = Math.max(1, Math.ceil(state.balanceAdjustments.length / BAL_PAGE_SIZE));
+      const balTotalPages = Math.max(1, Math.ceil(balanceAdjustmentsFiltered.length / BAL_PAGE_SIZE));
       state.balanceAdjustmentsPage = Math.min(state.balanceAdjustmentsPage, balTotalPages - 1);
       const balStart = state.balanceAdjustmentsPage * BAL_PAGE_SIZE;
-      const balPage = state.balanceAdjustments.slice(balStart, balStart + BAL_PAGE_SIZE);
+      const balPage = balanceAdjustmentsFiltered.slice(balStart, balStart + BAL_PAGE_SIZE);
       $('balance-adjustments-body').innerHTML = balPage.length
         ? balPage.map((a) => {
             const delta = Number(a.delta);
@@ -602,7 +665,7 @@
               <td class="stock-quiet">${escapeHtml(a.reason || '—')}</td>
             </tr>`;
           }).join('')
-        : '<tr><td colspan="6">No ledger corrections recorded yet.</td></tr>';
+        : `<tr><td colspan="6">${state.balanceAdjustments.length ? 'No corrections match the current filter.' : 'No ledger corrections recorded yet.'}</td></tr>`;
       $('balance-adjustments-pagination').innerHTML = balTotalPages > 1
         ? `<div class="pagination-controls">
              <button class="page-btn" data-page-target="balance-adjustments" data-page-dir="-1" ${state.balanceAdjustmentsPage === 0 ? 'disabled' : ''}>← Prev</button>
@@ -849,10 +912,11 @@
     // Flatten all payment entries newest-first, then paginate 10 per page
     const PR_PAGE_SIZE = 10;
     const allEntries = days.flatMap((day) => day.payments.flatMap(expandPaymentRows).map((p) => ({ ...p, date: day.date, day_total: day.day_total })));
-    const prTotalPages = Math.max(1, Math.ceil(allEntries.length / PR_PAGE_SIZE));
+    const prFiltered = paymentsReportFilter ? paymentsReportFilter.setData(allEntries) : allEntries;
+    const prTotalPages = Math.max(1, Math.ceil(prFiltered.length / PR_PAGE_SIZE));
     state.paymentsReportPage = Math.min(state.paymentsReportPage, prTotalPages - 1);
     const prStart = state.paymentsReportPage * PR_PAGE_SIZE;
-    const prPage  = allEntries.slice(prStart, prStart + PR_PAGE_SIZE);
+    const prPage  = prFiltered.slice(prStart, prStart + PR_PAGE_SIZE);
 
     // Render rows, inserting a date-header whenever the date changes
     let lastDate = null;
@@ -876,13 +940,13 @@
         <td class="price">${currency(p.amount)}</td>
       </tr>`;
       return dateRow + payRow;
-    }).join('') : '<tr><td colspan="6">No payments in this period.</td></tr>';
+    }).join('') : `<tr><td colspan="6">${allEntries.length ? 'No payments match the current filter.' : 'No payments in this period.'}</td></tr>`;
     $('pr-days-body').innerHTML = rowsHtml;
 
     $('pr-days-pagination').innerHTML = prTotalPages > 1
       ? `<div class="pagination-controls">
            <button class="page-btn" data-page-target="pr-days" data-page-dir="-1" ${state.paymentsReportPage === 0 ? 'disabled' : ''}>← Prev</button>
-           <span class="page-info">Page ${state.paymentsReportPage + 1} of ${prTotalPages} &nbsp;·&nbsp; ${allEntries.length} entries</span>
+           <span class="page-info">Page ${state.paymentsReportPage + 1} of ${prTotalPages} &nbsp;·&nbsp; ${prFiltered.length} entries</span>
            <button class="page-btn" data-page-target="pr-days" data-page-dir="1" ${state.paymentsReportPage >= prTotalPages - 1 ? 'disabled' : ''}>Next →</button>
          </div>`
       : '';
@@ -1410,10 +1474,11 @@
 
     if (!data || loading) return;
 
-    // Movement log table — paginated 5 per page, filtered to the selected product
-    const filteredBills = state.invProductFilter
+    // Movement log table — paginated 5 per page, filtered to the selected product and any column filters
+    const productFilteredBills = state.invProductFilter
       ? data.bills.filter((b) => b.product_name === state.invProductFilter)
       : data.bills;
+    const filteredBills = invBillsFilter ? invBillsFilter.setData(productFilteredBills) : productFilteredBills;
     const hasFilteredBills = filteredBills.length > 0;
     const INV_PAGE_SIZE = 5;
     const invTotalPages = hasFilteredBills ? Math.max(1, Math.ceil(filteredBills.length / INV_PAGE_SIZE)) : 1;
@@ -4637,4 +4702,5 @@
   $('role-select').value = state.role;
   bindEvents();
   initAuth();
+  initAutoTableFilters();
 })();
