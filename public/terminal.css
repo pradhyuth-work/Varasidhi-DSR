@@ -54,6 +54,8 @@ html, body { background: #070b08; color: var(--ink); }
 .route-stock { color: #46c995 !important; } .sold { color: #d9a43a !important; } .price { color: #c9d8cd !important; }
 input, select, textarea, .number-input { background: #0a0f0c !important; color: #cfe3d8 !important; border-color: #33453b !important; caret-color: #46c995; }
 .number-input:focus, input:focus, select:focus { border-color: #46c995 !important; box-shadow: 0 0 0 3px rgba(70,201,149,.077) !important; }
+/* The input background above is !important, so ticked boxes must restate their fill or the tick is invisible. */
+input[type="checkbox"]:not([role="switch"]):checked { background: #46c995 !important; border-color: #46c995 !important; }
 .number-input:disabled { background: #141d17 !important; color: #5f7366 !important; }
 #closing-section { background: rgba(217,99,63,.08) !important; border: 1px solid rgba(217,99,63,.35); }
 #closing-section .table-shell, #closing-section .route-table th, #closing-section .route-table td, #closing-section .route-table tbody tr:hover td, #closing-section #closing-table th:first-child, #closing-section #closing-table td:first-child { background: #101712 !important; }
