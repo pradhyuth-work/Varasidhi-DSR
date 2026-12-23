@@ -138,7 +138,7 @@
         <div class="page-wrap">
           <section class="page-heading">
             <div>
-              <p class="eyebrow">TUESDAY · <span id="today-date">—</span></p>
+              <p class="eyebrow"><span id="today-weekday">—</span> · <span id="today-date">—</span></p>
               <h1>Route control room</h1>
               <p class="subheading">Dispatch cleanly. Close with certainty.</p>
             </div>
@@ -394,6 +394,11 @@
                   <button class="button button-outline compact-button" type="button" data-dash-action="refresh" id="dash-refresh">Refresh</button>
                 </div>
               </div>
+
+              <section class="today" id="dash-today" aria-label="To do now" hidden>
+                <div class="today-tiles" id="today-tiles"></div>
+                <div class="today-list" id="today-list" hidden></div>
+              </section>
 
               <div class="metric-grid dash-kpis" aria-label="Dashboard totals">
                 <button class="metric-card stat-tint-teal dash-kpi" type="button" data-dash-action="focus" data-dash-target="dash-stock-card">

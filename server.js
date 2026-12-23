@@ -7,6 +7,8 @@ import { teamRouter, portalAdminRouter } from "./team-access.js";
 import { ensureSchemes } from "./schemes.js";
 import { ensureEmptyPackSkus, syncSkuTypes, copyRates } from "./emptypacks.js";
 import { ensureRateSheet } from "./ratesheet.js";
+import { allowTry, clearTries, WINDOW_MINUTES } from "./login-guard.js";
+import { buildToday } from "./today.js";
 import { commissionRouter, openDiscounts, ensureCommissions, COMMISSION_METHODS } from "./commissions.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -77,10 +79,13 @@ function fail(res, status, error) {
 // "admin" (ADMIN_PASSWORD) and "user" (USER_PASSWORD).
 // ---------------------------------------------------------------------------
 const SESSION_COOKIE = "dsr_auth";
-const SESSION_SECRET =
-  process.env.SESSION_SECRET || "dev-insecure-secret-change-in-production";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const isProd = process.env.NODE_ENV === "production";
+// This code is public, so the stand-in values work on a local machine only. A
+// live site without the real settings refuses sign-ins instead of using them.
+const SESSION_SECRET =
+  process.env.SESSION_SECRET || (isProd ? null : "dev-insecure-secret-change-in-production");
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || (isProd ? null : "5252");
 
 function signSession(role) {
   const payload = `${role}.${Date.now() + SESSION_TTL_MS}`;
@@ -89,7 +94,7 @@ function signSession(role) {
 }
 
 function verifySession(token) {
-  if (!token) return null;
+  if (!token || !SESSION_SECRET) return null;
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [role, exp, sig] = parts;
@@ -281,15 +286,28 @@ app.use("/api", (req, res, next) => {
 // Admin-only management of team logins (checked inside the router).
 app.use("/api/portal-accounts", portalAdminRouter);
 
+// Compares without giving away, through timing, how much of a guess was right.
+const samePassword = (given, real) =>
+  Boolean(real) && crypto.timingSafeEqual(
+    crypto.createHash("sha256").update(given).digest(),
+    crypto.createHash("sha256").update(real).digest(),
+  );
+
 // Sign in: the submitted password decides the role (admin vs user).
-app.post("/api/login", (req, res) => {
+app.post("/api/login", async (req, res) => {
+  if (!SESSION_SECRET || !ADMIN_PASSWORD) {
+    return fail(res, 503, "Sign-in is not set up. Add ADMIN_PASSWORD and SESSION_SECRET in Vercel and redeploy.");
+  }
   const password = String(req.body?.password || "");
-  const adminPw = process.env.ADMIN_PASSWORD || "5252";
-  const userPw = process.env.USER_PASSWORD || "";
+  if (!password) return fail(res, 401, "Incorrect password.");
+  if (!(await allowTry(req))) {
+    return fail(res, 429, `Too many wrong passwords. Wait ${WINDOW_MINUTES} minutes and try again.`);
+  }
   let role = null;
-  if (password && password === adminPw) role = "admin";
-  else if (password && userPw && password === userPw) role = "user";
+  if (samePassword(password, ADMIN_PASSWORD)) role = "admin";
+  else if (samePassword(password, process.env.USER_PASSWORD)) role = "user";
   if (!role) return fail(res, 401, "Incorrect password.");
+  await clearTries(req);
   setSessionCookie(res, role);
   res.json({ role });
 });
@@ -1386,10 +1404,13 @@ app.post("/api/dsr/load-in", async (req, res) => {
           [sessionId, productId],
         );
         if (!item) throw new Error("This DSR item is not available.");
-        await tx.run(
-          "UPDATE products SET warehouse_stock = warehouse_stock - ?, updated_by = ?, updated_at = now() WHERE id = ?",
-          [additionalLoad, actor, productId],
+        // Checked again in the update itself: two people dispatching the last
+        // packs at the same moment would both have passed the check above.
+        const taken = await tx.run(
+          "UPDATE products SET warehouse_stock = warehouse_stock - ?, updated_by = ?, updated_at = now() WHERE id = ? AND warehouse_stock >= ?",
+          [additionalLoad, actor, productId, additionalLoad],
         );
+        if (!taken.changes) throw new Error(`Not enough warehouse stock for product ${productId}.`);
         await tx.run(
           "UPDATE dsr_items SET loaded_stock = loaded_stock + ?, updated_by = ?, updated_at = now() WHERE id = ?",
           [additionalLoad, actor, item.id],
@@ -2204,8 +2225,8 @@ app.post("/api/dsr/return-stock", async (req, res) => {
 // Full database backup. Admin-only. Dumps every application table into a single
 // JSON file the browser downloads. Table order is parent-before-child so the
 // file can be replayed with inserts in this same sequence without tripping a
-// foreign key. Names are hard-coded constants (never user input) because they
-// are interpolated straight into the SELECT.
+// foreign key. Names come from the constant list or the database's own catalogue,
+// never from user input, because they are interpolated straight into the SELECT.
 // ---------------------------------------------------------------------------
 const BACKUP_TABLES = [
   "profiles",
@@ -2222,7 +2243,29 @@ const BACKUP_TABLES = [
   "balance_adjustments",
   "commission_rates",
   "commission_entries",
+  "dispatches",
+  "app_settings",
+  "portal_accounts",
+  "portal_team_buyers",
+  "salary_statements",
 ];
+
+// The tables to back up: the list above in its order, then any table added to
+// the app later and not listed yet, so a new one is never silently left out.
+async function backupTables() {
+  const rows = await database.all(
+    `SELECT c.relname AS name,
+            (SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY array_position(i.indkey::int[], a.attnum::int))
+               FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+              WHERE i.indrelid = c.oid AND i.indisprimary) AS key
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY c.relname`,
+  );
+  // Sign-in tries are not business data.
+  const found = new Map(rows.filter((r) => r.name !== "login_attempts").map((r) => [r.name, r.key]));
+  const names = [...BACKUP_TABLES.filter((t) => found.has(t)), ...[...found.keys()].filter((t) => !BACKUP_TABLES.includes(t))];
+  return names.map((name) => ({ name, key: found.get(name) }));
+}
 
 app.get("/api/backup", async (req, res) => {
   if (!isAdmin(req)) return fail(res, 403, "Only Admin can download a database backup.");
@@ -2231,8 +2274,9 @@ app.get("/api/backup", async (req, res) => {
     await ensureEmptyPackSkus();
     const tables = {};
     const rowCounts = {};
-    for (const table of BACKUP_TABLES) {
-      const rows = await database.all(`SELECT * FROM ${table} ORDER BY id`);
+    const list = await backupTables();
+    for (const { name: table, key } of list) {
+      const rows = await database.all(`SELECT * FROM "${table}"${key ? ` ORDER BY ${key}` : ""}`);
       tables[table] = rows;
       rowCounts[table] = rows.length;
     }
@@ -2240,7 +2284,7 @@ app.get("/api/backup", async (req, res) => {
       format: "dsr-backup",
       version: 1,
       generated_at: new Date().toISOString(),
-      table_order: BACKUP_TABLES,
+      table_order: list.map((t) => t.name),
       row_counts: rowCounts,
       tables,
     };
@@ -2293,6 +2337,16 @@ app.get("/api/reports/csv", async (_req, res) => {
   } catch (error) {
     console.error("Failed to create CSV report", error);
     fail(res, 500, "Unable to create the CSV report.");
+  }
+});
+
+app.get("/api/today", async (req, res) => {
+  if (!isAdmin(req)) return fail(res, 403, "Only Admin can see this.");
+  try {
+    res.json(await buildToday());
+  } catch (error) {
+    console.error("Failed to build the to-do list", error);
+    fail(res, 500, "Unable to load the to-do list.");
   }
 });
 

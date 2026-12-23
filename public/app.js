@@ -335,9 +335,17 @@
       state.adjustmentsPage = 0;
       state.balanceAdjustmentsPage = 0;
       renderAdmin();
+      loadToday();
     } catch (error) {
       adminMessage(error.message, true);
     }
+  }
+
+  // The to-do strip is an extra: if it cannot load, it stays hidden and the
+  // rest of the dashboard carries on.
+  async function loadToday() {
+    try { state.today = await request('/api/today'); } catch (_) { state.today = null; }
+    renderToday();
   }
 
   // Manual refresh (topbar button): re-pulls profiles, the active buyer's
@@ -439,6 +447,7 @@
     $('buyer-select').innerHTML = pickable.length
       ? pickable.map((item) => `<option value="${escapeHtml(item.id)}" ${Number(item.id) === Number(state.selectedBuyerId) ? 'selected' : ''}>${escapeHtml(item.name)}${item.hidden ? ' (hidden)' : ''}</option>`).join('')
       : '<option>No buyer profiles found</option>';
+    $('today-weekday').textContent = new Date().toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'Asia/Kolkata' }).toUpperCase();
     $('today-date').textContent = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).toUpperCase();
     $('profile-title').textContent = profile?.name || 'Select a buyer';
     $('profile-initials').textContent = initials(profile?.name);
@@ -846,6 +855,43 @@
     $('dash-updated').textContent = state.dashUpdated ? `Updated ${timeLabel(state.dashUpdated)}` : '';
   }
 
+  const plural = (n, word) => `${integer(n)} ${word}${Number(n) === 1 ? '' : 's'}`;
+  function todayTiles(t) {
+    const low = t.runningOut, routes = t.openRoutes, unpaid = t.unpaid;
+    const left = (r) => (r.stock <= 0 ? 'none left' : r.days === 0 ? 'under a day left' : `${plural(r.days, 'day')} left`);
+    return [
+      { key: 'low', label: 'Running out', value: integer(low.length), tone: low.length ? 'bad' : '',
+        sub: low.length ? `${low[0].name}: ${left(low[0])}` : `all last over ${t.limits.lowCoverDays} days`,
+        rows: low.map((r) => [r.name, `${integer(r.stock)} units · ${left(r)}`]),
+        tab: 'purchases', go: 'Inward stock' },
+      { key: 'unpaid', label: `No payment in ${t.limits.unpaidDays} days`, value: integer(unpaid.length), tone: unpaid.length ? 'bad' : '',
+        sub: unpaid.length ? `${currency(unpaid.reduce((n, r) => n + r.balance, 0))} owed` : 'everyone has paid lately',
+        rows: unpaid.map((r) => [r.name, `${currency(r.balance)} · ${r.days === null ? 'never paid here' : `last paid ${plural(r.days, 'day')} ago`}`]),
+        tab: 'payments-report', go: 'Payments & balances' },
+      { key: 'routes', label: 'Open routes', value: integer(routes.length), tone: '',
+        sub: routes.length ? (routes[0].days ? `longest ${plural(routes[0].days, 'day')}` : 'all opened today') : 'all settled',
+        rows: routes.map((r) => [r.name, `${integer(r.units)} units · ${r.days ? plural(r.days, 'day') : 'today'}`, r.buyer_id]) },
+      { key: 'discounts', label: 'Discounts to approve', value: integer(t.discountsWaiting), tone: t.discountsWaiting ? 'warn' : '',
+        sub: t.discountsWaiting ? 'waiting for you' : 'none waiting', rows: [], tab: 'payments-report' },
+    ];
+  }
+  function renderToday() {
+    const box = $('dash-today');
+    if (!box) return;
+    box.hidden = !state.today;
+    if (!state.today) return;
+    const tiles = todayTiles(state.today);
+    const open = tiles.find((t) => t.key === dash.todayOpen && t.rows.length);
+    $('today-tiles').innerHTML = tiles.map((t) => `<button type="button" class="today-tile${t === open ? ' open' : ''}" data-dash-action="today" data-value="${t.key}"${t.rows.length ? ` aria-expanded="${t === open}" aria-controls="today-list"` : ''}>
+        <span class="today-label">${escapeHtml(t.label)}</span><strong>${escapeHtml(t.value)}</strong><small class="${t.tone}">${escapeHtml(t.sub)}</small>
+      </button>`).join('');
+    $('today-list').hidden = !open;
+    $('today-list').innerHTML = !open ? '' : `<ul>${open.rows.map(([name, info, buyer]) => (buyer
+      ? `<li><button type="button" data-dash-action="open-route" data-id="${escapeHtml(buyer)}"><span>${escapeHtml(name)}</span><b>${escapeHtml(info)} →</b></button></li>`
+      : `<li><span>${escapeHtml(name)}</span><b>${escapeHtml(info)}</b></li>`)).join('')}</ul>${open.tab
+      ? `<button type="button" class="button button-quiet compact-button" data-dash-action="goto" data-tab="${open.tab}">${escapeHtml(open.go)} →</button>` : ''}`;
+  }
+
   function bindDashboard() {
     const root = $('dash-root');
     if (!root) return;
@@ -868,6 +914,14 @@
         if (!target) return;
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         target.classList.remove('dash-flash'); void target.offsetWidth; target.classList.add('dash-flash');
+      } else if (action === 'today') {
+        const tile = todayTiles(state.today).find((t) => t.key === el.dataset.value);
+        if (tile.rows.length) { dash.todayOpen = dash.todayOpen === tile.key ? null : tile.key; renderToday(); }
+        else if (tile.tab && state.today.discountsWaiting && tile.key === 'discounts') document.querySelector(`[data-admin-tab="${tile.tab}"]`)?.click();
+      } else if (action === 'open-route') {
+        document.querySelector('[data-view="dsr"]')?.click();
+        loadSession(Number(el.dataset.id));
+        window.scrollTo({ top: 0 });
       } else if (action === 'goto') {
         const tab = document.querySelector(`[data-admin-tab="${el.dataset.tab}"]`);
         if (tab) tab.click();
@@ -3966,7 +4020,9 @@
       applyRole(res.role);
       setHidden('login-screen', true);
       loadProfiles();
-    } catch (_) {
+    } catch (error) {
+      // Only the "too many tries" and set-up messages differ from a wrong password.
+      $('login-error').textContent = /^Incorrect/.test(error.message) ? 'Incorrect password. Please try again.' : error.message;
       setHidden('login-error', false);
       $('login-password').value = '';
       $('login-password').focus();

@@ -79,10 +79,10 @@ JSON file (`dsr-backup-YYYY-MM-DD-HHMM.json`) via `GET /api/backup`.
 
 - **Admin only.** The route is gated on the session cookie's role; a `user`
   session gets a 403.
-- **Everything is included:** `profiles`, `products`, `dsr_sessions`,
-  `dsr_items`, `payments`, `empty_pack_types`, `empty_pack_rates`,
-  `empty_pack_items`, `purchases`, `stock_returns`, `stock_adjustments`,
-  `balance_adjustments`.
+- **Everything is included:** every table in the database, read from the
+  database itself, so a table added later is included without editing a list.
+  Only `login_attempts` (wrong-password counts) is left out. Team logins are in
+  it with their password hashes.
 - **Shape:** `{ format, version, generated_at, table_order, row_counts, tables }`.
   `table_order` lists tables parent-before-child, so replaying inserts in that
   order satisfies the foreign keys.
@@ -93,6 +93,19 @@ JSON file (`dsr-backup-YYYY-MM-DD-HHMM.json`) via `GET /api/backup`.
 There is no in-app restore. To reload a backup, insert the tables in
 `table_order` and then reset the identity sequences, e.g.
 `SELECT setval(pg_get_serial_sequence('profiles','id'), MAX(id)) FROM profiles;`
+
+## To do now
+
+Admin → **Dashboard** opens with what needs attention: products that run out
+within 5 days at the last 14 days' speed, buyers who owe money and have not paid
+for 7 days, open routes, and discounts waiting for approval (`today.js`, read
+only). The day limits are constants at the top of that file.
+
+## Sign-in limits
+
+Ten wrong staff passwords from one connection within 15 minutes block further
+tries from it until the 15 minutes pass (`login-guard.js`). On the live site
+`ADMIN_PASSWORD` and `SESSION_SECRET` must be set: there are no fallbacks.
 
 ## Inventory inwarding (multi-product bills)
 
