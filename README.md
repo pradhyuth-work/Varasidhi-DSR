@@ -104,7 +104,9 @@ only). The day limits are constants at the top of that file.
 ## Sign-in limits
 
 Ten wrong staff passwords from one connection within 15 minutes block further
-tries from it until the 15 minutes pass (`login-guard.js`). On the live site
+tries from it until the 15 minutes pass (`login-guard.js`). A device the admin has
+signed in on is counted on its own, so other people's typos on the same Wi-Fi do
+not lock it. On the live site
 `ADMIN_PASSWORD` and `SESSION_SECRET` must be set: there are no fallbacks.
 
 ## Inventory inwarding (multi-product bills)

@@ -1,5 +1,6 @@
 import express from "express";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { database, withTransaction } from "./database.js";
@@ -7,7 +8,7 @@ import { teamRouter, portalAdminRouter } from "./team-access.js";
 import { ensureSchemes } from "./schemes.js";
 import { ensureEmptyPackSkus, syncSkuTypes, copyRates } from "./emptypacks.js";
 import { ensureRateSheet } from "./ratesheet.js";
-import { allowTry, clearTries, WINDOW_MINUTES } from "./login-guard.js";
+import { allowTry, passed, WINDOW_MINUTES } from "./login-guard.js";
 import { buildToday } from "./today.js";
 import { commissionRouter, openDiscounts, ensureCommissions, COMMISSION_METHODS } from "./commissions.js";
 
@@ -300,15 +301,16 @@ app.post("/api/login", async (req, res) => {
   }
   const password = String(req.body?.password || "");
   if (!password) return fail(res, 401, "Incorrect password.");
-  if (!(await allowTry(req))) {
+  const attempt = await allowTry(req, SESSION_SECRET);
+  if (!attempt) {
     return fail(res, 429, `Too many wrong passwords. Wait ${WINDOW_MINUTES} minutes and try again.`);
   }
   let role = null;
   if (samePassword(password, ADMIN_PASSWORD)) role = "admin";
   else if (samePassword(password, process.env.USER_PASSWORD)) role = "user";
   if (!role) return fail(res, 401, "Incorrect password.");
-  await clearTries(req);
   setSessionCookie(res, role);
+  await passed(req, res, attempt, role, SESSION_SECRET, isProd);
   res.json({ role });
 });
 
@@ -2296,7 +2298,13 @@ app.get("/api/backup", async (req, res) => {
       `-${pad(now.getHours())}${pad(now.getMinutes())}`;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="dsr-backup-${stamp}.json"`);
-    res.send(JSON.stringify(backup, null, 2));
+    // Packed for the trip (the browser unpacks it): Vercel refuses replies over
+    // about 4.5 MB, which the plain text would reach as routes add up.
+    const body = JSON.stringify(backup);
+    if (req.acceptsEncodings("gzip")) {
+      res.setHeader("Content-Encoding", "gzip");
+      res.send(gzipSync(body));
+    } else res.send(body);
   } catch (error) {
     console.error("Failed to create database backup", error);
     fail(res, 500, "Unable to create the database backup.");

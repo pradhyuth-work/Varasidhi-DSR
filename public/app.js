@@ -866,13 +866,13 @@
         tab: 'purchases', go: 'Inward stock' },
       { key: 'unpaid', label: `No payment in ${t.limits.unpaidDays} days`, value: integer(unpaid.length), tone: unpaid.length ? 'bad' : '',
         sub: unpaid.length ? `${currency(unpaid.reduce((n, r) => n + r.balance, 0))} owed` : 'everyone has paid lately',
-        rows: unpaid.map((r) => [r.name, `${currency(r.balance)} · ${r.days === null ? 'never paid here' : `last paid ${plural(r.days, 'day')} ago`}`]),
+        rows: unpaid.map((r) => [r.name, `${currency(r.balance)} · ${r.never_paid ? `no payment yet, ${plural(r.days, 'day')}` : `${plural(r.days, 'day')} without paying`}`]),
         tab: 'payments-report', go: 'Payments & balances' },
       { key: 'routes', label: 'Open routes', value: integer(routes.length), tone: '',
         sub: routes.length ? (routes[0].days ? `longest ${plural(routes[0].days, 'day')}` : 'all opened today') : 'all settled',
         rows: routes.map((r) => [r.name, `${integer(r.units)} units · ${r.days ? plural(r.days, 'day') : 'today'}`, r.buyer_id]) },
-      { key: 'discounts', label: 'Discounts to approve', value: integer(t.discountsWaiting), tone: t.discountsWaiting ? 'warn' : '',
-        sub: t.discountsWaiting ? 'waiting for you' : 'none waiting', rows: [], tab: 'payments-report' },
+      ...(!t.discountsWaiting ? [] : [{ key: 'discounts', label: 'Discounts to approve', value: integer(t.discountsWaiting), tone: 'warn',
+        sub: 'waiting for you', rows: [], tab: 'payments-report' }]),
     ];
   }
   function renderToday() {
@@ -882,6 +882,7 @@
     if (!state.today) return;
     const tiles = todayTiles(state.today);
     const open = tiles.find((t) => t.key === dash.todayOpen && t.rows.length);
+    $('today-tiles').style.setProperty('--tiles', tiles.length);
     $('today-tiles').innerHTML = tiles.map((t) => `<button type="button" class="today-tile${t === open ? ' open' : ''}" data-dash-action="today" data-value="${t.key}"${t.rows.length ? ` aria-expanded="${t === open}" aria-controls="today-list"` : ''}>
         <span class="today-label">${escapeHtml(t.label)}</span><strong>${escapeHtml(t.value)}</strong><small class="${t.tone}">${escapeHtml(t.sub)}</small>
       </button>`).join('');
@@ -917,7 +918,7 @@
       } else if (action === 'today') {
         const tile = todayTiles(state.today).find((t) => t.key === el.dataset.value);
         if (tile.rows.length) { dash.todayOpen = dash.todayOpen === tile.key ? null : tile.key; renderToday(); }
-        else if (tile.tab && state.today.discountsWaiting && tile.key === 'discounts') document.querySelector(`[data-admin-tab="${tile.tab}"]`)?.click();
+        else if (tile.key === 'discounts') document.querySelector(`[data-admin-tab="${tile.tab}"]`)?.click();
       } else if (action === 'open-route') {
         document.querySelector('[data-view="dsr"]')?.click();
         loadSession(Number(el.dataset.id));

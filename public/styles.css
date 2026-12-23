@@ -1217,7 +1217,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* ---- To do now (admin dashboard) ---- */
 .today { margin-bottom: 20px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--paper); overflow: hidden; }
 .today[hidden], .today-list[hidden] { display: none; }
-.today-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line); }
+.today-tiles { display: grid; grid-template-columns: repeat(var(--tiles, 4), minmax(0, 1fr)); gap: 1px; background: var(--line); }
 .today-tile { appearance: none; min-width: 0; padding: 12px 14px; border: 0; background: var(--paper); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .today-tile:hover, .today-tile.open { background: var(--surface-sunken); }
 .today-tile.open { box-shadow: inset 0 -2px 0 var(--teal); }
@@ -1233,4 +1233,4 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .today-list li { border-bottom: 1px solid var(--line); }
 .today-list li button { appearance: none; padding: 0; border: 0; background: transparent; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .today-list b { font: 12px var(--mono); color: var(--ink-soft); text-align: right; }
-@media (max-width: 720px) { .today-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .today-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .today-tile:last-child:nth-child(odd) { grid-column: 1 / -1; } }

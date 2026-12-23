@@ -1,6 +1,7 @@
-// Limits wrong staff passwords per connection. Kept in the database because
+// Limits wrong staff passwords per connection or known device. Kept in the database because
 // serverless instances do not share memory. If the table cannot be reached the
 // guard steps aside: it must never be the reason nobody can sign in.
+import crypto from "node:crypto";
 import { database } from "./database.js";
 
 export const MAX_WRONG = 10;
@@ -27,27 +28,58 @@ function ready() {
 // Vercel sets x-forwarded-for itself, so a caller cannot choose this value there.
 const clientIp = (req) => String(req.headers["x-forwarded-for"] || req.ip || "").split(",")[0].trim() || "unknown";
 
+// A device the admin has signed in on keeps its own count, so somebody else's
+// typos on the same shop Wi-Fi cannot lock the owner out. The mark is signed and
+// only an admin sign-in hands it out, so it cannot be collected to get more tries.
+const DEVICE_COOKIE = "dsr_device";
+const DEVICE_DAYS = 180;
+const mark = (id, secret) => crypto.createHmac("sha256", secret).update(`device-v1.${id}`).digest("base64url");
+
+function knownDevice(req, secret) {
+  const m = /(?:^|;\s*)dsr_device=([\w-]+)\.([\w-]+)/.exec(req.headers.cookie || "");
+  if (!m) return null;
+  const a = Buffer.from(m[2]);
+  const b = Buffer.from(mark(m[1], secret));
+  return a.length === b.length && crypto.timingSafeEqual(a, b) ? m[1] : null;
+}
+
+const bucket = (req, secret) => {
+  const device = knownDevice(req, secret);
+  return device ? `device:${device}` : clientIp(req);
+};
+
 // Records the try before counting, so guesses sent together cannot all slip
 // under the limit. A refused try is taken back, or retrying would extend the wait.
-export async function allowTry(req) {
+// Returns the try to hand to `passed`, or null when this one is refused.
+export async function allowTry(req, secret) {
   try {
     await ready();
     await database.run(`DELETE FROM login_attempts WHERE attempted_at < now() - interval '${WINDOW_MINUTES} minutes'`);
-    const ip = clientIp(req);
-    const attempt = await database.run("INSERT INTO login_attempts (ip) VALUES (?)", [ip]);
-    const { tries } = await database.get("SELECT COUNT(*) AS tries FROM login_attempts WHERE ip = ?", [ip]);
-    if (tries <= MAX_WRONG) return true;
+    const key = bucket(req, secret);
+    const attempt = await database.run("INSERT INTO login_attempts (ip) VALUES (?)", [key]);
+    const { tries } = await database.get("SELECT COUNT(*) AS tries FROM login_attempts WHERE ip = ?", [key]);
+    if (tries <= MAX_WRONG) return { id: attempt.id, key };
     await database.run("DELETE FROM login_attempts WHERE id = ?", [attempt.id]);
-    return false;
+    return null;
   } catch (error) {
     console.error("Login guard unavailable", error);
-    return true;
+    return {};
   }
 }
 
-export async function clearTries(req) {
+// A right password. Only the admin's clears the wrong tries before it: if the
+// store manager's did, anyone knowing it could guess the admin's for ever.
+export async function passed(req, res, attempt, role, secret, secure) {
+  if (role === "admin") {
+    const id = knownDevice(req, secret) || crypto.randomBytes(12).toString("base64url");
+    const attrs = [`${DEVICE_COOKIE}=${id}.${mark(id, secret)}`, "Path=/", "HttpOnly", "SameSite=Lax", `Max-Age=${DEVICE_DAYS * 86400}`];
+    if (secure) attrs.push("Secure");
+    res.append("Set-Cookie", attrs.join("; "));
+  }
+  if (!attempt.id) return;
   try {
-    await database.run("DELETE FROM login_attempts WHERE ip = ?", [clientIp(req)]);
+    if (role === "admin") await database.run("DELETE FROM login_attempts WHERE ip = ?", [attempt.key]);
+    else await database.run("DELETE FROM login_attempts WHERE id = ?", [attempt.id]);
   } catch (error) {
     console.error("Login guard unavailable", error);
   }

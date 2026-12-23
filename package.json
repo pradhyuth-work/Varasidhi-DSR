@@ -11,7 +11,8 @@
     "dev": "node local.js",
     "start": "node local.js",
     "db:schema": "node scripts/apply-schema.mjs",
-    "db:migrate": "node scripts/migrate-data.mjs"
+    "db:migrate": "node scripts/migrate-data.mjs",
+    "test:today": "node scripts/test-today.mjs"
   },
   "dependencies": {
     "express": "^5.2.1",
