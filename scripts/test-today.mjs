@@ -40,11 +40,15 @@ const login = async (password, ip, cookie = "") => {
 const { ADMIN_PASSWORD, USER_PASSWORD } = process.env;
 
 try {
-  const late = await buyer("late, with a commission today", 1000);
+  const late = await buyer("late, with a discount today", 1000);
   const lateRoute = await route(late, { days: 20, left: 1000 });
   await pay(lateRoute, "CASH", 11);
-  await pay(lateRoute, "COMMISSION", 0);
+  await pay(lateRoute, "DISCOUNT", 0);
   await pay(lateRoute, "EMPTY_PACKETS", 0);
+  const commission = await buyer("paid by commission today", 1000);
+  const commissionRoute = await route(commission, { days: 20, left: 1000 });
+  await pay(commissionRoute, "CASH", 11);
+  await pay(commissionRoute, "COMMISSION", 0);
   const fresh = await buyer("added today", 5000, 0);
   const cleared = await buyer("cleared 8 days ago, debt from today", 700);
   await pay(await route(cleared, { days: 8, left: 0 }), "CASH", 8);
@@ -56,7 +60,8 @@ try {
 
   const today = await buildToday();
   const mine = new Map(today.unpaid.filter((r) => ids.includes(r.buyer_id)).map((r) => [r.buyer_id, r]));
-  assert.equal(mine.get(late)?.days, 11, "commission and empty packets are not money in");
+  assert.equal(mine.get(late)?.days, 11, "discount and empty packets are not money in");
+  assert.equal(mine.has(commission), false, "a commission entered as a payment is money received");
   assert.equal(mine.has(fresh), false, "a buyer added today is not late");
   assert.equal(mine.has(cleared), false, "the days run from when the new debt began");
   assert.equal(mine.get(never)?.never_paid, true);

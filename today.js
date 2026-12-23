@@ -1,15 +1,16 @@
 // "To do now" on the admin dashboard: what is running out, which routes are
 // open, who has not paid lately, and discounts waiting for approval. Read only.
 import { database } from "./database.js";
-import { COMMISSION_METHODS, ensureCommissions } from "./commissions.js";
+import { ensureCommissions } from "./commissions.js";
 
 // Defaults, not business rules: change them here.
 export const LOW_COVER_DAYS = 5; // warn when stock lasts this many days or fewer
 export const SPEED_DAYS = 14; // how far back selling speed is measured
 export const UNPAID_DAYS = 7; // a buyer who owes money and has not paid for this long
 
-// Taken off what a buyer owes, but no money came in.
-const NOT_MONEY = [...COMMISSION_METHODS, "EMPTY_PACKETS"].map((m) => `'${m}'`).join(", ");
+// Taken off what a buyer owes, but no money came in. A commission entered as a
+// payment is money received (owner's rule, 23 Dec 2026), so it is not listed here.
+const NOT_MONEY = ["DISCOUNT", "EMPTY_PACKETS"].map((m) => `'${m}'`).join(", ");
 
 export async function buildToday() {
   await ensureCommissions();
