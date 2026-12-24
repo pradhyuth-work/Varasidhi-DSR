@@ -1444,6 +1444,10 @@
 
   // Renders a DOM node to a PNG so reports can be shared as an image (e.g. on
   // WhatsApp) instead of opened as a spreadsheet.
+  // html2canvas lays its off-screen copy out at SNAPSHOT_WIDTH or wider, so a
+  // phone produces the same full-width image as a desktop: every column shown
+  // and the balances in one row. The live page itself is not resized.
+  const SNAPSHOT_WIDTH = 1280;
   async function downloadElementSnapshot(el, filename) {
     if (!el) return;
     if (typeof html2canvas !== 'function') {
@@ -1451,7 +1455,11 @@
       return;
     }
     try {
-      const canvas = await html2canvas(el, { backgroundColor: '#ffffff', scale: 2 });
+      const canvas = await html2canvas(el, {
+        backgroundColor: '#ffffff',
+        scale: 2,
+        windowWidth: Math.max(window.innerWidth, SNAPSHOT_WIDTH),
+      });
       const link = document.createElement('a');
       link.href = canvas.toDataURL('image/png');
       link.download = filename;
